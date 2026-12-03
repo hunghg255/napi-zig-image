@@ -746,9 +746,10 @@ pub fn decode(data: []const u8, msg: *Message) util.DecodeError!Image {
     const intermediate_limit = left -| native_bytes;
     const total = std.math.mul(u64, plane_stride, num_planes) catch return util.fail(msg, "Memory limit exceeded", .{});
     if (total > left - intermediate_limit) return util.fail(msg, "Memory limit exceeded", .{});
-    const raw = try util.alloc.alloc(u8, @intCast(total));
-    defer util.alloc.free(raw);
-    @memset(raw, 0);
+    // Read straight into the output image when no conversion follows.
+    const direct = num_planes == 1 and !cmyk and !l1;
+    const raw = if (direct) img.data[0..@intCast(total)] else try util.alloc.alloc(u8, @intCast(total));
+    defer if (!direct) util.alloc.free(raw);
 
     var scratch: std.ArrayList(u8) = .empty;
     defer scratch.deinit(util.alloc);
@@ -818,8 +819,6 @@ pub fn decode(data: []const u8, msg: *Message) util.DecodeError!Image {
             const out_row = img.data[y * l.width ..][0..l.width];
             for (out_row, 0..) |*o, x| o.* = ((in_row[x / 8] >> @intCast(7 - x % 8)) & 1) * 255;
         }
-    } else {
-        @memcpy(img.data, raw[0..img.data.len]);
     }
     return img;
 }
