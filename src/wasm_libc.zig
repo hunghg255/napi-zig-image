@@ -141,3 +141,4 @@ comptime {
         .{ &malloc_usable_size, "malloc_usable_size" },
     }) |entry| @export(entry[0], .{ .name = entry[1], .visibility = .hidden });
 }
+

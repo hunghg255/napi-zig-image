@@ -4,15 +4,26 @@
   "description": "Image processing for Node.js written in Zig: a port of @napi-rs/image (PNG, JPEG, WebP, transforms) built with napi-zig",
   "main": "index.js",
   "types": "index.d.ts",
+  "browser": "browser.mjs",
   "exports": {
     ".": {
-      "import": {
-        "types": "./index.d.mts",
-        "default": "./index.mjs"
+      "node": {
+        "import": {
+          "types": "./index.d.mts",
+          "default": "./index.mjs"
+        },
+        "default": {
+          "types": "./index.d.ts",
+          "default": "./index.js"
+        }
       },
-      "require": {
-        "types": "./index.d.ts",
-        "default": "./index.js"
+      "browser": {
+        "types": "./browser.d.mts",
+        "default": "./browser.mjs"
+      },
+      "types": {
+        "import": "./browser.d.mts",
+        "default": "./index.d.ts"
       },
       "default": "./index.js"
     },
@@ -22,7 +33,9 @@
     "index.js",
     "index.d.ts",
     "index.mjs",
-    "index.d.mts"
+    "index.d.mts",
+    "browser.mjs",
+    "browser.d.mts"
   ],
   "napi": {
     "name": "napi-zig-image",
@@ -47,6 +60,8 @@
     "artifacts": "napi-zig artifacts",
     "version": "napi-zig version",
     "test": "node --test \"test/*.test.mjs\"",
+    "test:wasm": "node scripts/test-wasm.mjs",
+    "test:browser": "node --test test/browser/run.mjs",
     "test:zig": "zig build test",
     "bench": "node bench/bench.mjs && node bench/micro.mjs"
   },

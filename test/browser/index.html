@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>napi-zig-image in a browser</title>
+<script type="module">
+  // The threaded build runs in a module worker of this (cross-origin
+  // isolated) page, as upstream's playground does.
+  const worker = new Worker('/test/browser/worker.mjs', { type: 'module' })
+  worker.onmessage = (event) => (window.__result = event.data)
+  worker.onerror = (event) => (window.__result = { ok: false, error: String(event.message) })
+</script>

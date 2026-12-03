@@ -47,6 +47,8 @@ pub fn build(b: *std.Build) void {
     addon.module.linkLibrary(avif_lib);
     addon.module.linkLibrary(svg_lib);
     addon.module.linkLibrary(jxl_lib);
+    // (An object of the addon itself, so that it is linked before libc.a.)
+    if (target.result.cpu.arch.isWasm()) addon.module.addCSourceFile(.{ .file = b.path("src/c/wasm_preopens.c"), .flags = &.{"-Wno-everything"} });
     // Installs napi-zig-image.node and binding.d.ts into the prefix (zig-out/).
     addon.install(b);
 
