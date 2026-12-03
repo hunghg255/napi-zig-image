@@ -75,7 +75,15 @@ for (const [name, op] of Object.entries(ops)) {
     // Rust's libm; a few samples can land 1 apart. huerotate: upstream's
     // cos/sin come from the platform's libm (MSVC's on Windows, where a few
     // samples land 1 apart); ours are Zig's, the same everywhere.
-    const tolerance = name.startsWith('unsharpen') || (name.includes('value filters') && process.platform === 'win32') ? 1 : 0
+    // WebAssembly: sin / cos come from wasi-libc (musl), not glibc, for the
+    // Lanczos3 weights; upstream's own wasm build lands 1 apart from its
+    // native one on the same pixels.
+    const tolerance =
+      name.startsWith('unsharpen') ||
+      (name.includes('value filters') && process.platform === 'win32') ||
+      (zig.__napiBindingTarget !== 'native' && name.includes('Lanczos3'))
+        ? 1
+        : 0
     assert.ok(max <= tolerance, `max difference ${max}`)
   })
 }

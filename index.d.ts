@@ -4,6 +4,14 @@
 // with the members not ported yet marked. Written by hand: napi-zig's
 // generated declarations (binding.d.ts) type the enums as plain numbers.
 
+/**
+ * Which build the loader loaded: `'native'` for a native addon, otherwise
+ * the WebAssembly flavor (`'wasm32-wasi'` for the threaded build this
+ * package publishes; `'wasm32-wasip1'` is upstream's name for a
+ * single-threaded one).
+ */
+export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-wasip1'
+
 export declare class Transformer {
   constructor(input: Uint8Array)
   /** Support CSS3 color, e.g. rgba(255, 255, 255, .8) */
