@@ -215,7 +215,7 @@ const Soa = struct {
             const de = dl * dl + da_ * da_ + db * db;
             const wa = qa + pa;
             const dal = qa - pa;
-            var d = @floor(de * wa / @as(V, @splat(510.0))) + dal * dal * @as(V, @splat(4000.0));
+            var d = floorSmall(V, de * wa / @as(V, @splat(510.0))) + dal * dal * @as(V, @splat(4000.0));
             const drop = guard - pa;
             const dropping = guard > pa;
             d += @select(f64, dropping, @as(V, @splat(8000.0)) * drop * drop + @as(V, @splat(7.0)) * drop * drop * drop, zero);
@@ -258,6 +258,15 @@ const Soa = struct {
         return if (best == std.math.maxInt(usize)) null else best;
     }
 };
+
+/// `@floor` of non-negative values below 2^52 with plain adds and a
+/// compare: `@floor` on f64 vectors is a libm call per lane without
+/// SSE4.1 (the portable x86-64 build).
+inline fn floorSmall(comptime V: type, x: V) V {
+    const magic: V = @splat(4503599627370496.0); // 2^52
+    const r = (x + magic) - magic; // round to nearest
+    return r - @select(f64, r > x, @as(V, @splat(1.0)), @as(V, @splat(0.0)));
+}
 
 // --- threads ----------------------------------------------------------------------------
 
@@ -442,14 +451,32 @@ const ColorCount = struct {
     true_count: u64,
 };
 
+/// a * b as (hi, lo) 128-bit halves (upstream's `widen_mul_u128`).
+inline fn mulWide(a: u128, b: u128) [2]u128 {
+    const a_lo: u128 = @as(u64, @truncate(a));
+    const a_hi: u128 = a >> 64;
+    const b_lo: u128 = @as(u64, @truncate(b));
+    const b_hi: u128 = b >> 64;
+    const ll = a_lo * b_lo;
+    const lh = a_lo * b_hi;
+    const hl = a_hi * b_lo;
+    const hh = a_hi * b_hi;
+    const mid = lh +% hl;
+    const mid_carry: u128 = @intFromBool(lh > mid);
+    const lo, const c1 = @addWithOverflow(ll, mid << 64);
+    const hi = hh +% (mid >> 64) +% (mid_carry << 64) +% c1;
+    return .{ hi, lo };
+}
+
+/// Compares a1 / b1 with a2 / b2 exactly (b1, b2 > 0).
 fn cmpRatio(a1: i128, b1: i128, a2: i128, b2: i128) std.math.Order {
     const s1 = std.math.sign(a1);
     const s2 = std.math.sign(a2);
     if (s1 != s2) return std.math.order(s1, s2);
     if (s1 == 0) return .eq;
-    const l: u256 = @as(u256, @abs(a1)) * @as(u256, @intCast(b2));
-    const r: u256 = @as(u256, @abs(a2)) * @as(u256, @intCast(b1));
-    const mag = std.math.order(l, r);
+    const l = mulWide(@abs(a1), @intCast(b2));
+    const r = mulWide(@abs(a2), @intCast(b1));
+    const mag = if (l[0] != r[0]) std.math.order(l[0], r[0]) else std.math.order(l[1], r[1]);
     return if (s1 < 0) mag.invert() else mag;
 }
 
@@ -494,58 +521,85 @@ const MCBox = struct {
     pmin: u32,
     best: ?BestSplit,
 
-    fn init(items: []ColorCount, scratch: *[2][]ColorCount) MCBox {
+    fn init(items: []ColorCount, scratch: *Scratch) MCBox {
         var pmin: u32 = std.math.maxInt(u32);
         for (items) |e| pmin = @min(pmin, e.color);
         return .{ .items = items, .pmin = pmin, .best = computeBestSplit(items, scratch) };
     }
 
-    fn computeBestSplit(items: []ColorCount, scratch: *[2][]ColorCount) ?BestSplit {
-        if (items.len < 2) return null;
-        var total: Moments = .{};
-        for (items) |e| total.add(e);
-        const parent_num = total.termNum();
-        const parent_n = total.n;
-        var best: ?struct { axis: usize, pos: usize, num: i128, den: i128 } = null;
-        const sorted = scratch[0][0..items.len];
-        const best_sorted = scratch[1][0..items.len];
-        @memcpy(sorted, items);
-        for (0..4) |axis| {
-            const Ctx = struct {
-                axis: usize,
-                fn less(c: @This(), x: ColorCount, y: ColorCount) bool {
-                    const cx = channelOf(x.color, c.axis);
-                    const cy = channelOf(y.color, c.axis);
-                    if (cx != cy) return cx < cy;
-                    return x.color < y.color;
+    /// The order of each axis: (channel, packed). Buffer 0 is sorted by
+    /// packed, which is also the order of axis 0 (red); the other axes are
+    /// stable counting sorts of it.
+    const Scratch = [4][]ColorCount;
+
+    const AxisBest = struct { pos: usize, num: i128, den: i128 };
+
+    const AxisJob = struct {
+        scratch: *const Scratch,
+        n: usize,
+        total: Moments,
+        result: [4]?AxisBest = @splat(null),
+
+        fn run(j: *AxisJob, axis: usize) void {
+            const sorted = j.scratch[axis][0..j.n];
+            if (axis > 0) {
+                var counts: [257]usize = @splat(0);
+                const src = j.scratch[0][0..j.n];
+                for (src) |e| counts[@as(usize, channelOf(e.color, axis)) + 1] += 1;
+                for (1..257) |i| counts[i] += counts[i - 1];
+                for (src) |e| {
+                    const c = channelOf(e.color, axis);
+                    sorted[counts[c]] = e;
+                    counts[c] += 1;
                 }
-            };
-            std.mem.sortUnstable(ColorCount, sorted, Ctx{ .axis = axis }, Ctx.less);
+            }
             var left: Moments = .{};
-            var axis_best: ?struct { pos: usize, num: i128, den: i128 } = null;
+            var best: ?AxisBest = null;
             for (1..sorted.len) |pos| {
                 left.add(sorted[pos - 1]);
-                const right = total.sub(left);
+                const right = j.total.sub(left);
                 if (right.n <= 0) continue;
                 const merit_num = left.termNum() * right.n + right.termNum() * left.n;
                 const merit_den = left.n * right.n;
-                if (axis_best) |ab| {
+                if (best) |ab| {
                     if (cmpRatio(merit_num, merit_den, ab.num, ab.den) != .gt) continue;
                 }
-                axis_best = .{ .pos = pos, .num = merit_num, .den = merit_den };
+                best = .{ .pos = pos, .num = merit_num, .den = merit_den };
             }
-            if (axis_best) |ab| {
-                const take = if (best) |b| cmpRatio(ab.num, ab.den, b.num, b.den) == .gt else true;
-                if (take) {
-                    best = .{ .axis = axis, .pos = ab.pos, .num = ab.num, .den = ab.den };
-                    @memcpy(best_sorted, sorted);
-                }
+            j.result[axis] = best;
+        }
+    };
+
+    fn computeBestSplit(items: []ColorCount, scratch: *Scratch) ?BestSplit {
+        if (items.len < 2) return null;
+        var total: Moments = .{};
+        for (items) |e| total.add(e);
+        const by_packed = scratch[0][0..items.len];
+        @memcpy(by_packed, items);
+        const S = struct {
+            fn less(_: void, x: ColorCount, y: ColorCount) bool {
+                return x.color < y.color;
             }
+        };
+        std.mem.sortUnstable(ColorCount, by_packed, {}, S.less);
+        var job: AxisJob = .{ .scratch = scratch, .n = items.len, .total = total };
+        // The axes are independent: large boxes scan them on 4 threads.
+        var threads: [4]?std.Thread = @splat(null);
+        if (items.len >= 1 << 13 and !@import("builtin").single_threaded) {
+            for (1..4) |axis| threads[axis] = std.Thread.spawn(.{}, AxisJob.run, .{ &job, axis }) catch null;
+        }
+        for (0..4) |axis| if (threads[axis] == null) job.run(axis);
+        for (threads) |t| if (t) |th| th.join();
+        var best: ?struct { axis: usize, ab: AxisBest } = null;
+        for (job.result, 0..) |r, axis| {
+            const ab = r orelse continue;
+            const take = if (best) |b| cmpRatio(ab.num, ab.den, b.ab.num, b.ab.den) == .gt else true;
+            if (take) best = .{ .axis = axis, .ab = ab };
         }
         const b = best orelse return null;
-        const red = splitReduction(b.num, b.den, parent_num, parent_n) orelse return null;
-        @memcpy(items, best_sorted);
-        return .{ .axis = b.axis, .pos = b.pos, .red_num = red[0], .red_den = red[1] };
+        const red = splitReduction(b.ab.num, b.ab.den, total.termNum(), total.n) orelse return null;
+        @memcpy(items, scratch[b.axis][0..items.len]);
+        return .{ .axis = b.axis, .pos = b.ab.pos, .red_num = red[0], .red_den = red[1] };
     }
 
     fn centroid(b: *const MCBox) u32 {
@@ -564,10 +618,13 @@ const MCBox = struct {
 };
 
 fn medianCut(arena: Allocator, gpa: Allocator, entries: []const ColorCount, max_colors: usize) Allocator.Error![]u32 {
-    var scratch: [2][]ColorCount = .{ try gpa.alloc(ColorCount, entries.len), undefined };
-    defer gpa.free(scratch[0]);
-    scratch[1] = try gpa.alloc(ColorCount, entries.len);
-    defer gpa.free(scratch[1]);
+    var scratch: MCBox.Scratch = undefined;
+    var n_scratch: usize = 0;
+    defer for (scratch[0..n_scratch]) |b| gpa.free(b);
+    for (&scratch) |*b| {
+        b.* = try gpa.alloc(ColorCount, entries.len);
+        n_scratch += 1;
+    }
     var boxes: std.ArrayList(MCBox) = .empty;
     defer {
         for (boxes.items) |b| gpa.free(b.items);
@@ -1285,7 +1342,8 @@ fn finishPass(arena: Allocator, input: *const PassInput, palette: []u32, dither:
         };
     }
     const sorted = try canonicalize(arena, palette, indices);
-    return .{ .palette = sorted, .indices = indices, .quality = try qualityScore(arena, input.entries, sorted) };
+    const qq = try qualityScore(arena, input.entries, sorted);
+    return .{ .palette = sorted, .indices = indices, .quality = qq };
 }
 
 fn firstTransparent(palette: []const u32) ?usize {
@@ -1500,6 +1558,25 @@ test "quantize: 128-bit division" {
         const sd: i128 = @intCast(@max(d >> 1, 1));
         try testing.expectEqual(@divTrunc(sn, sd), sdiv(sn, sd));
     }
+}
+
+test "quantize: widening multiply and ratio comparison" {
+    var prng = std.Random.DefaultPrng.init(7);
+    const r = prng.random();
+    for (0..2000) |i| {
+        const a: u128 = if (i % 3 == 0) std.math.maxInt(u128) - @as(u128, r.int(u16)) else r.int(u128) >> r.uintLessThan(u7, 127);
+        const b: u128 = r.int(u128) >> r.uintLessThan(u7, 127);
+        const w = mulWide(a, b);
+        const p: u256 = @as(u256, a) * b;
+        try std.testing.expectEqual(@as(u128, @truncate(p >> 128)), w[0]);
+        try std.testing.expectEqual(@as(u128, @truncate(p)), w[1]);
+    }
+    try std.testing.expectEqual(std.math.Order.lt, cmpRatio(1, 3, 1, 2));
+    try std.testing.expectEqual(std.math.Order.gt, cmpRatio(-1, 3, -1, 2));
+    try std.testing.expectEqual(std.math.Order.eq, cmpRatio(2, 4, 1, 2));
+    try std.testing.expectEqual(std.math.Order.lt, cmpRatio(-5, 1, 0, 9));
+    const big: i128 = std.math.maxInt(i128);
+    try std.testing.expectEqual(std.math.Order.gt, cmpRatio(big, big - 1, big - 1, big));
 }
 
 test "quantize: few colors are kept exactly" {
