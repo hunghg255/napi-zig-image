@@ -72,8 +72,11 @@ for (const [name, op] of Object.entries(ops)) {
     assert.deepEqual(a.meta, b.meta)
     const { max } = diff(a.raw, b.raw)
     // unsharpen: upstream's f32 Gaussian rounds through `exp`/`sqrt` of
-    // Rust's libm; a few samples can land 1 apart.
-    assert.ok(max <= (name.startsWith('unsharpen') ? 1 : 0), `max difference ${max}`)
+    // Rust's libm; a few samples can land 1 apart. huerotate: upstream's
+    // cos/sin come from the platform's libm (MSVC's on Windows, where a few
+    // samples land 1 apart); ours are Zig's, the same everywhere.
+    const tolerance = name.startsWith('unsharpen') || (name.includes('value filters') && process.platform === 'win32') ? 1 : 0
+    assert.ok(max <= tolerance, `max difference ${max}`)
   })
 }
 
