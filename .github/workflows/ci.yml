@@ -50,7 +50,9 @@ jobs:
       - run: npm ci
       # The Zig unit tests (codecs, pixel operations, EXIF), natively.
       - run: zig build test --summary all
-      - run: npx napi-zig build --all
+      # (The wasm32-wasi-threads target needs a patched copy of Zig's lib
+      # directory: see scripts/with-wasm-zig.mjs.)
+      - run: npm run build:all
       - uses: actions/upload-artifact@v7
         with:
           name: binaries
@@ -60,7 +62,9 @@ jobs:
             *.node
             *.wasm
             *.wasm32-wasi*.cjs
+            *.wasm32-wasi*.mjs
             *.wasm32-wasi*.d.mts
+            *.wasm32-wasi*.d.cts
             index.mjs
           if-no-files-found: error
 
@@ -96,8 +100,60 @@ jobs:
           name: binaries
       - run: npm test
 
+  # The WebAssembly build (wasm32-wasi-threads): the node:test suites with
+  # index.js loading only the wasm build (as upstream's CI runs its tests
+  # with NAPI_RS_FORCE_WASI=error), a smoke test under Bun and Deno, and a
+  # resize + encode in a worker of a cross-origin isolated page in Chromium.
+  test-wasm:
+    needs: build
+    name: test wasm (node ${{ matrix.node }})
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries
+      # Without the native binary, so that nothing but the wasm build loads.
+      - run: rm -f ./*.node
+      - run: npm run test:wasm
+      - uses: oven-sh/setup-bun@v2
+        if: matrix.node == 24
+      - uses: denoland/setup-deno@v2
+        if: matrix.node == 24
+        with:
+          deno-version: v2.x
+      - name: Bun and Deno
+        if: matrix.node == 24
+        run: |
+          cat > smoke.mjs <<'JS'
+          import { createRequire } from 'node:module'
+          import { readFileSync } from 'node:fs'
+          const addon = createRequire(import.meta.url)('./index.js')
+          const png = readFileSync('test/fixtures/un-optimized.png')
+          const webp = await new addon.Transformer(png).resize(256).webp(75)
+          if (addon.__napiBindingTarget !== 'wasm32-wasi' || webp.length < 1000) throw new Error('unexpected result')
+          console.log(addon.__napiBindingTarget, webp.length)
+          JS
+          bun smoke.mjs
+          deno run -A smoke.mjs
+      - name: Chromium
+        if: matrix.node == 24
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+          npm run test:browser
+
   publish:
-    needs: test
+    needs: [test, test-wasm]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 15
