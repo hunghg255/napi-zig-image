@@ -79,10 +79,10 @@ Upstream decodes with jxl-rs (Rust) and moxcms. A Zig addon can link C or
 C++ only. libjxl is the reference decoder and the only complete one in C or
 C++ (J40 is a single-file C decoder that does not cover the whole format
 and is no longer maintained), so it decodes every file jxl-rs does and its
-CMS output matches djxl's. It is big - about 1 MB of code per target with
-the three x86-64 SIMD levels - but it is the only option that keeps the
-format's full coverage and cross-compiles with Zig's clang for all eight
-targets. Upstream's PQ / HLG tone mapping (`jxl_hdr.rs`) is ported to Zig
+CMS output matches djxl's. It is big - with libc++ and the HEIC glue it
+adds 1.1 MB to the addon on AArch64 and 1.6 MB on x86-64 (three SIMD
+levels) - but it is the only option that keeps the format's full coverage
+and cross-compiles with Zig's clang for all eight targets. Upstream's PQ / HLG tone mapping (`jxl_hdr.rs`) is ported to Zig
 on top of it (`src/jxl_hdr.zig`).
 
 ## Why libaom for AVIF decoding too (and no dav1d)
