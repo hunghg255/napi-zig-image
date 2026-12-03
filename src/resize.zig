@@ -10,6 +10,7 @@
 //!   handling around it.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const image = @import("image.zig");
 const ops = @import("ops.zig");
 const Image = image.Image;
@@ -28,7 +29,7 @@ pub const FastFilter = enum(u8) { Box, Bilinear, Hamming, CatmullRom, Mitchell, 
 
 fn sinc32(t: f32) f32 {
     const a = t * std.math.pi;
-    return if (t == 0) 1 else @sin(a) / a;
+    return if (t == 0) 1 else libm.sinf(a) / a;
 }
 
 fn kernel(filter: Filter, x: f32) f32 {
@@ -38,7 +39,7 @@ fn kernel(filter: Filter, x: f32) f32 {
         .CatmullRom => bcCubic(x, 0, 0.5),
         .Gaussian => blk: {
             const r: f32 = 0.5;
-            break :blk (1.0 / (@sqrt(2.0 * std.math.pi) * r)) * @exp(-(x * x) / (2.0 * (r * r)));
+            break :blk (1.0 / (@sqrt(2.0 * std.math.pi) * r)) * libm.expf(-(x * x) / (2.0 * (r * r)));
         },
         .Lanczos3 => if (@abs(x) < 3) sinc32(x) * sinc32(x / 3) else 0,
     };
@@ -256,7 +257,7 @@ fn fastKernel(filter: FastFilter, x_: f64) f64 {
             if (x == 0) return 1;
             if (x >= 1) return 0;
             x *= std.math.pi;
-            return (0.54 + 0.46 * @cos(x)) * @sin(x) / x;
+            return (0.54 + 0.46 * libm.cos(x)) * libm.sin(x) / x;
         },
         .CatmullRom => {
             const A: f64 = -0.5;
@@ -278,7 +279,7 @@ fn fastKernel(filter: FastFilter, x_: f64) f64 {
 fn sinc64(x_: f64) f64 {
     if (x_ == 0) return 1;
     const x = x_ * std.math.pi;
-    return @sin(x) / x;
+    return libm.sin(x) / x;
 }
 
 fn fastSupport(filter: FastFilter) f64 {

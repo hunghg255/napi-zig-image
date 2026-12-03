@@ -4,6 +4,7 @@
 //! color type is handled, through comptime specialisation.
 
 const std = @import("std");
+const libm = @import("libm.zig");
 const image = @import("image.zig");
 const Image = image.Image;
 const ColorType = image.ColorType;
@@ -244,8 +245,8 @@ pub fn brighten(img: *Image, value: i32) void {
 pub fn huerotate(img: *Image, degrees: i32) void {
     if (@mod(degrees, 360) == 0) return;
     const angle = @as(f64, @floatFromInt(degrees)) * (std.math.pi / 180.0);
-    const cosv = @cos(angle);
-    const sinv = @sin(angle);
+    const cosv = libm.cos(angle);
+    const sinv = libm.sin(angle);
     const m = [9]f64{
         0.213 + cosv * 0.787 - sinv * 0.213,
         0.715 - cosv * 0.715 - sinv * 0.715,
@@ -337,7 +338,7 @@ fn gaussianKernel(gpa: std.mem.Allocator, width: usize, sigma: f32) ![]f32 {
     const mean: f32 = @floatFromInt(width / 2);
     for (k, 0..) |*w, x| {
         const d = (@as(f32, @floatFromInt(x)) - mean) / sigma;
-        w.* = @exp(-0.5 * (d * d)) * scale;
+        w.* = libm.expf(-0.5 * (d * d)) * scale;
         sum += w.*;
     }
     if (sum != 0) {

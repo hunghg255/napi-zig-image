@@ -10,6 +10,7 @@ test {
     _ = @import("oxipng.zig");
     _ = @import("optimize.zig");
     _ = @import("lab.zig");
+    _ = @import("libm.zig");
     _ = @import("quantize.zig");
     _ = @import("exif.zig");
     _ = ops;
