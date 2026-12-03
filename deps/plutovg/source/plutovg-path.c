@@ -270,9 +270,10 @@ void plutovg_path_add_round_rect(plutovg_path_t* path, float x, float y, float w
     float cpx = rx * PLUTOVG_KAPPA;
     float cpy = ry * PLUTOVG_KAPPA;
 
+    /* napi-zig-image: start at (x + rx, y), as SVG and usvg do, so that
+       dashes begin where resvg begins them. */
     plutovg_path_reserve(path, 6 * 2 + 4 * 4);
-    plutovg_path_move_to(path, x, y+ry);
-    plutovg_path_cubic_to(path, x, y+ry-cpy, x+rx-cpx, y, x+rx, y);
+    plutovg_path_move_to(path, x+rx, y);
     plutovg_path_line_to(path, right-rx, y);
     plutovg_path_cubic_to(path, right-rx+cpx, y, right, y+ry-cpy, right, y+ry);
     plutovg_path_line_to(path, right, bottom-ry);
@@ -280,6 +281,7 @@ void plutovg_path_add_round_rect(plutovg_path_t* path, float x, float y, float w
     plutovg_path_line_to(path, x+rx, bottom);
     plutovg_path_cubic_to(path, x+rx-cpx, bottom, x, bottom-ry+cpy, x, bottom-ry);
     plutovg_path_line_to(path, x, y+ry);
+    plutovg_path_cubic_to(path, x, y+ry-cpy, x+rx-cpx, y, x+rx, y);
     plutovg_path_close(path);
 }
 
@@ -294,11 +296,12 @@ void plutovg_path_add_ellipse(plutovg_path_t* path, float cx, float cy, float rx
     float cpy = ry * PLUTOVG_KAPPA;
 
     plutovg_path_reserve(path, 2 * 2 + 4 * 4);
-    plutovg_path_move_to(path, cx, top);
-    plutovg_path_cubic_to(path, cx+cpx, top, right, cy-cpy, right, cy);
+    /* napi-zig-image: start at (cx + rx, cy), as SVG and usvg do. */
+    plutovg_path_move_to(path, right, cy);
     plutovg_path_cubic_to(path, right, cy+cpy, cx+cpx, bottom, cx, bottom);
     plutovg_path_cubic_to(path, cx-cpx, bottom, left, cy+cpy, left, cy);
     plutovg_path_cubic_to(path, left, cy-cpy, cx-cpx, top, cx, top);
+    plutovg_path_cubic_to(path, cx+cpx, top, right, cy-cpy, right, cy);
     plutovg_path_close(path);
 }
 

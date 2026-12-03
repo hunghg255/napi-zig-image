@@ -59,11 +59,12 @@ upstream license file.
   box without strokes, which usvg uses for the size of a percentage-sized
   root without a `viewBox`).
 - **plutovg**: `include/` and `source/` (with its bundled stb_truetype /
-  stb_image). One local change, marked `napi-zig-image` in
-  `plutovg-blend.c`: gradient stops are interpolated as straight
-  (non-premultiplied) colors, as SVG and resvg do; upstream plutovg
-  interpolates premultiplied colors, which darkens gradients between stops
-  of different opacity.
+  stb_image). Local changes, marked `napi-zig-image`: gradient stops are
+  interpolated as straight (non-premultiplied) colors, as SVG and resvg do
+  (`plutovg-blend.c`; upstream plutovg interpolates premultiplied colors,
+  which darkens gradients between stops of different opacity), and
+  ellipses and rounded rectangles start at the point SVG says
+  (`plutovg-path.c`), so that dash patterns line up with resvg's.
 
 ## Why libaom for AVIF decoding too (and no dav1d)
 
