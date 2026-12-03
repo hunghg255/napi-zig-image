@@ -12,6 +12,7 @@ const codecs = @import("codecs.zig");
 const pipeline = @import("pipeline.zig");
 const resize_mod = @import("resize.zig");
 const ops = @import("ops.zig");
+const oxipng = @import("oxipng.zig");
 
 const Allocator = std.mem.Allocator;
 const Failure = pipeline.Failure;
@@ -572,16 +573,76 @@ fn pngOptions(env: napi.Env, options: ?PngEncodeOptions) napi.Error!pipeline.Enc
 
 // --- top-level functions (not implemented yet) --------------------------------------------
 
-pub fn lossless_compress_png(input: napi.Value, options: ?napi.Value, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-    _ = input;
-    _ = options;
-    return spawnFailure(pipeline.unsupported("losslessCompressPng"), signal);
+pub const PNGLosslessOptions = struct {
+    fix_errors: ?bool = null,
+    force: ?bool = null,
+    filter: ?[]const u32 = null,
+    bit_depth_reduction: ?bool = null,
+    color_type_reduction: ?bool = null,
+    palette_reduction: ?bool = null,
+    grayscale_reduction: ?bool = null,
+    idat_recoding: ?bool = null,
+    strip: ?bool = null,
+};
+
+const RowFilter = enum(u32) { None = 0, Sub = 1, Up = 2, Average = 3, Paeth = 4 };
+
+fn losslessOptions(env: napi.Env, options: ?PNGLosslessOptions) napi.Error!oxipng.Options {
+    const o = options orelse PNGLosslessOptions{};
+    var filters = oxipng.FilterSet.basic;
+    if (o.filter) |list| {
+        filters = .{};
+        for (list) |v| filters = filters.with(@enumFromInt(@intFromEnum((try enumArg(RowFilter, env, "PngRowFilter", v)).?)));
+    }
+    return .{
+        .fix_errors = o.fix_errors orelse false,
+        .force = o.force orelse false,
+        .filters = filters,
+        .bit_depth_reduction = o.bit_depth_reduction orelse true,
+        .color_type_reduction = o.color_type_reduction orelse true,
+        .palette_reduction = o.palette_reduction orelse true,
+        .grayscale_reduction = o.grayscale_reduction orelse true,
+        .idat_recoding = o.idat_recoding orelse true,
+        .strip = if (o.strip) |s| (if (s) .all else .none) else .safe,
+    };
 }
 
-pub fn lossless_compress_png_sync(env: napi.Env, input: napi.Value, options: ?napi.Value) napi.Error!EncodeResult {
-    _ = input;
-    _ = options;
-    return notImplemented(env, "losslessCompressPngSync");
+/// A copy of a top-level function's input, owned by its task.
+const InputJob = struct {
+    data: []u8,
+
+    pub const napi_task_owned = true;
+
+    fn init(input: []const u8) ?InputJob {
+        return .{ .data = gpa.dupe(u8, input) catch return null };
+    }
+
+    pub fn deinit(self: *InputJob) void {
+        gpa.free(self.data);
+    }
+};
+
+fn losslessRun(input: []const u8, opts: oxipng.Options) EncodeResult {
+    var msg: codecs.Message = .{};
+    const out = oxipng.optimize(input, opts, &msg) catch |err| return .fail(switch (err) {
+        error.OutOfMemory => Failure.outOfMemory(),
+        error.OptimizeFailed => Failure.init(.InvalidArg, "Optimize failed {s}", .{msg.slice()}),
+    });
+    return .{ .data = out };
+}
+
+fn losslessWork(job: InputJob, opts: oxipng.Options) EncodeResult {
+    return losslessRun(job.data, opts);
+}
+
+pub fn lossless_compress_png(env: napi.Env, input: napi.TypedArray(u8), options: ?PNGLosslessOptions, signal: ?napi.AbortSignal) napi.Error!napi.Async(EncodeResult) {
+    const opts = try losslessOptions(env, options);
+    const job = InputJob.init(input.data) orelse return spawnFailure(Failure.outOfMemory(), signal);
+    return napi.Async(EncodeResult).spawn(losslessWork, .{ job, opts }).cancelOn(signal);
+}
+
+pub fn lossless_compress_png_sync(env: napi.Env, input: napi.TypedArray(u8), options: ?PNGLosslessOptions) napi.Error!EncodeResult {
+    return losslessRun(input.data, try losslessOptions(env, options));
 }
 
 pub fn compress_jpeg(input: napi.Value, options: ?napi.Value, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {

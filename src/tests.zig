@@ -7,6 +7,7 @@ test {
     _ = image;
     _ = @import("codecs.zig");
     _ = @import("png.zig");
+    _ = @import("oxipng.zig");
     _ = @import("exif.zig");
     _ = ops;
     _ = resize;
