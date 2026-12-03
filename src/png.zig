@@ -91,7 +91,7 @@ const Reader = struct {
     fn init(data: []const u8, msg: *codecs.Message) Error!Reader {
         if (!std.mem.startsWith(u8, data, signature)) return fail(msg, "Format error decoding Png: invalid PNG signature", .{});
         var r: Reader = .{ .buf = data, .pos = signature.len, .header = undefined, .msg = msg };
-        const first = (try r.next()) orelse return fail(msg, "Format error decoding Png: missing IHDR", .{});
+        const first = (try r.next()) orelse return fail(msg, "unexpected end of file", .{});
         if (!std.mem.eql(u8, &first.kind, "IHDR") or first.data.len != 13) return fail(msg, "Format error decoding Png: missing IHDR", .{});
         const d = first.data;
         const h: Header = .{
@@ -116,10 +116,11 @@ const Reader = struct {
 
     fn next(r: *Reader) Error!?Chunk {
         if (r.pos == r.buf.len) return null;
-        if (r.buf.len - r.pos < 12) return fail(r.msg, "Format error decoding Png: unexpected end of data", .{});
+        // (The png crate's short reads: an I/O error upstream.)
+        if (r.buf.len - r.pos < 12) return fail(r.msg, "unexpected end of file", .{});
         const len = std.mem.readInt(u32, r.buf[r.pos..][0..4], .big);
         const kind = r.buf[r.pos + 4 ..][0..4].*;
-        if (len > r.buf.len - r.pos - 12) return fail(r.msg, "Format error decoding Png: unexpected end of data in chunk {s}", .{&kind});
+        if (len > r.buf.len - r.pos - 12) return fail(r.msg, "unexpected end of file", .{});
         const data = r.buf[r.pos + 8 ..][0..len];
         r.pos += 12 + len;
         return .{ .kind = kind, .data = data };
@@ -147,7 +148,15 @@ pub fn decode(data: []const u8, msg: *codecs.Message) Error!Image {
     var single_idat: ?[]const u8 = null;
     var idat_count: usize = 0;
     var in_idat_run = false;
-    while (try r.next()) |chunk| {
+    // The png crate stops reading once it has the image data: a file cut
+    // after it still decodes (and one cut inside it fails as an I/O error).
+    var truncated = false;
+    while (true) {
+        const chunk = (r.next() catch |err| {
+            if (err != error.DecodeFailed or idat_count == 0) return err;
+            truncated = true;
+            break;
+        }) orelse break;
         const k = &chunk.kind;
         if (std.mem.eql(u8, k, "IDAT")) {
             // A run of consecutive IDATs is the image (later ones, e.g.
@@ -217,8 +226,8 @@ pub fn decode(data: []const u8, msg: *codecs.Message) Error!Image {
             .success => {},
             // More data than the image needs: what we have is enough.
             .insufficient_space => {},
-            .short_output => return Reader.fail(msg, "Format error decoding Png: image data is truncated", .{}),
-            else => return Reader.fail(msg, "Format error decoding Png: corrupt deflate stream", .{}),
+            .short_output => return Reader.fail(msg, "{s}", .{if (truncated) "unexpected end of file" else "Format error decoding Png: image data is truncated"}),
+            else => return Reader.fail(msg, "{s}", .{if (truncated) "unexpected end of file" else "Format error decoding Png: corrupt deflate stream"}),
         }
     }
 
