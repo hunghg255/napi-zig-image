@@ -33,6 +33,12 @@ const raw = { raw: { width: W, height: H, channels: 4 } }
 const AVIF = new napirs.Transformer(PNG).avifSync()
 const TIFF = new napirs.Transformer(PNG).tiffSync()
 const BMP = new napirs.Transformer(PNG).bmpSync()
+// SVG: the Debian logo upstream tests with. fromSvg() renders it at the
+// smallest power-of-two scale that makes it at least 1000 px wide or
+// tall; sharp (librsvg) gets the density that gives the same size.
+const SVG = readFileSync(join(ROOT, 'test/fixtures/input-debian.svg'))
+const svgWidth = (await sharp(SVG).metadata()).width
+const SVG_DENSITY = (72 * napirs.Transformer.fromSvg(SVG).metadataSync().width) / svgWidth
 
 const cases = {
   'decode PNG': {
@@ -134,6 +140,16 @@ const cases = {
   'decode BMP': {
     'napi-zig-image': () => new zig.Transformer(BMP).rawPixels(),
     '@napi-rs/image': () => new napirs.Transformer(BMP).rawPixels(),
+  },
+  'fromSvg (Debian logo) .rawPixels()': {
+    'napi-zig-image': () => zig.Transformer.fromSvg(SVG).rawPixels(),
+    '@napi-rs/image': () => napirs.Transformer.fromSvg(SVG).rawPixels(),
+    sharp: () => sharp(SVG, { density: SVG_DENSITY }).ensureAlpha().raw().toBuffer(),
+  },
+  'fromSvg (Debian logo) .png()': {
+    'napi-zig-image': () => zig.Transformer.fromSvg(SVG).png(),
+    '@napi-rs/image': () => napirs.Transformer.fromSvg(SVG).png(),
+    sharp: () => sharp(SVG, { density: SVG_DENSITY }).png().toBuffer(),
   },
 }
 

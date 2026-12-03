@@ -17,8 +17,8 @@ const webp = await new Transformer(input)
   .webp(75)
 ```
 
-Status: **phase 2** (phase 1: PNG, JPEG, WebP and every pixel operation;
-phase 2: AVIF and the image-rs formats).
+Status: **phase 3** (phase 1: PNG, JPEG, WebP and every pixel operation;
+phase 2: AVIF and the image-rs formats; phase 3: SVG).
 
 ## What is implemented
 
@@ -35,6 +35,7 @@ phase 2: AVIF and the image-rs formats).
 | Decode TIFF (strips, tiles, planar; none / LZW / PackBits / Deflate; predictors; gray 1/8/16, RGB(A) 8/16/32F, CMYK) | Zig port of the `tiff` crate (`src/formats/tiff.zig`) |
 | Decode BMP (1-32 bits, bitfields, RLE4/8), ICO (PNG and BMP entries), PNM (P1-P7), DDS (DXT1/3/5), Radiance HDR | Zig ports of image-rs' codecs (`src/formats/`) |
 | Encode BMP, ICO, TIFF, PNM (PAM), TGA (`bmp()`, `ico()`, `tiff()`, `pnm()`, `tga()`) | Zig, byte-identical to upstream (ICO: same header, see below) |
+| `Transformer.fromSvg(input, background)` (SVG and svgz) | lunasvg + plutovg, behind a Zig port of usvg's parsing and size rules (see [SVG](#svg)) |
 | `rawPixels()`, `Transformer.fromRgbaPixels()` | yes |
 | `metadata()`, `rotate()`, `grayscale()`, `invert()`, `adjustContrast()`, `brighten()`, `huerotate()`, `opacity()`, `crop()` | yes, in Zig with `@Vector` |
 | `resize()` (image-rs filters, `ResizeFit`) | yes, byte-identical to upstream |
@@ -52,7 +53,6 @@ Each of these exists in the API and throws or rejects with a clear
 
 - [ ] **HEIC**: `heic()`/`heicSync()` and decoding (ImageIO on macOS, WIC on Windows)
 - [ ] TIFF with JPEG or CCITT Group 4 compression (upstream: zune-jpeg / fax34)
-- [ ] **SVG**: `Transformer.fromSvg()` (resvg)
 - [ ] **JPEG XL** decoding
 - [ ] the wasm (`wasm32-wasi`) build and the `__napiBindingTarget` export
 - [ ] run-time CPU dispatch (AVX2 / Neon) for the Zig `@Vector` kernels
@@ -89,8 +89,80 @@ The upstream tests for these features are in `test/todo.test.mjs` as `todo`.
   compression fails as an unsupported compression (upstream decodes it).
 - **PNG decoding** does not check chunk CRCs (the png crate rejects a
   critical chunk with a bad CRC).
-- The binary is 6.9-9.8 MB per target (upstream: about 22 MB); libaom (AV1
-  encoder and decoder with its SIMD) is about 5.5-7.8 MB of it.
+- **SVG** is rendered by a different renderer; see [SVG](#svg).
+- The binary is 8.0-11.2 MB per target (upstream: about 22 MB); libaom (AV1
+  encoder and decoder with its SIMD) is about 5.5-7.8 MB of it, and SVG
+  (lunasvg, plutovg, the Zig front end and the libc++ they need) about
+  0.8-1.1 MB.
+
+## SVG
+
+`Transformer.fromSvg()` does what upstream's does: the same accepted
+inputs (string, `Uint8Array` / `Buffer`, gzip-compressed svgz), the same
+raster size (the SVG's size, scaled by the smallest power of two that makes
+it at least 1000 px wide or tall, with the same size guard), the same
+background parsing (svgtypes), straight (demultiplied) RGBA, format
+`"svg"`, and the same error messages. Upstream uses resvg; porting resvg,
+usvg, tiny-skia and their text stack (fontdb, harfrust, skrifa) to Zig is
+some 60k lines of Rust, so this port splits the work:
+
+- **In Zig** (`src/svg/`): everything that decides *whether* and *at which
+  size* an SVG renders, and the errors: a port of roxmltree (XML
+  well-formedness, entities, namespaces, its error messages), usvg's root
+  checks, size resolution (units, percentages, `viewBox`, content bounding
+  box) and element filtering (`switch`, conditional attributes, `a`,
+  unknown and foreign elements, `href` precedence, `<style>` sheets), and a
+  port of svgtypes' color parser for `background`. The document is then
+  written back in a normalized form.
+- **In C/C++** (`deps/lunasvg`, `deps/plutovg`): rendering of that
+  normalized document with [lunasvg](https://github.com/sammycage/lunasvg)
+  (about 9k lines) and [plutovg](https://github.com/sammycage/plutovg),
+  with a few small changes so it matches resvg more often (see
+  `deps/README.md`).
+
+**Fidelity**, measured against `@napi-rs/image` 1.16.0 itself (per pixel:
+the largest difference of the premultiplied channels; an image *matches*
+when fewer than 0.1% of its pixels differ by more than 32, is *close*
+below 1%, *near* below 5%):
+
+| Corpus | renderer | match | close | near | differs | errors |
+| --- | --- | --- | --- | --- | --- | --- |
+| resvg's test suite (1817 files) | napi-zig-image | 842 | 70 | 382 | 504 | 19 (same as upstream) |
+| | sharp (librsvg) | 999 | 137 | 365 | 297 | 19 |
+| same, without `filters/` and `text/` (1001) | napi-zig-image | 760 | 43 | 45 | 141 | 12 |
+| | sharp (librsvg) | 799 | 29 | 40 | 121 | 12 |
+| real-world icons and logos (995: gilbarbara/logos, Bootstrap Icons) | napi-zig-image | 979 | 6 | 6 | 4 | 0 |
+| | sharp (librsvg) | 978 | 16 | 1 | 0 | 0 |
+
+The errors are files upstream itself fails on (crashes or hangs in
+recursive references, `feMorphology`) or rejects (invalid size, not UTF-8).
+`test/svg-parity.test.mjs` checks sizes, errors and backgrounds exactly and
+a set of drawings with the metric above.
+
+**Known differences** (where the resvg suite differs most):
+
+- **Filters** (`filter`, `fe*`) are not rendered: the element is drawn
+  without the filter. 310 of the 418 filter tests differ.
+- **`mix-blend-mode`** and **`isolation`** are ignored (normal blending).
+- **`transform-origin`**, `context-fill` / `context-stroke`, percentage
+  ellipse radii, and some invalid-length edge cases.
+- **Images**: `<image>` loads PNG, JPEG and GIF (stb_image), from a data
+  URL or a file path (relative to the working directory, as upstream);
+  WebP and SVG images, which upstream also draws, are skipped.
+- **Text**: rendered with the system fonts through stb_truetype, without
+  shaping (no kerning, ligatures, complex scripts or bidi), `textPath` or
+  `tref`. Fonts are loaded once per process from `/usr/share/fonts` and
+  `/usr/local/share/fonts` (Linux), `/Library/Fonts` and
+  `/System/Library/Fonts` (macOS) and `C:\Windows\Fonts`. `sans-serif`,
+  `serif` and `monospace` (and an unknown family) fall back to DejaVu on
+  Linux and Arial / Times New Roman / Courier New elsewhere. Upstream uses
+  fontdb (fontconfig's aliases on Linux) and harfrust, so glyph shapes
+  and advances usually differ by a few pixels (`text/`: 11 match, 23
+  close, 311 near, 53 differ); text is usually drawn in the same place and
+  size as upstream draws it.
+- Anti-aliasing differs slightly (plutovg uses FreeType's rasterizer), so
+  edge pixels are not byte-identical; PNGs of the same SVG are therefore
+  not byte-identical either.
 
 ## Building
 
@@ -106,7 +178,7 @@ npm run test:zig     # Zig unit tests (zig build test)
 npm run bench        # see bench/README.md
 ```
 
-The C libraries (libdeflate, mozjpeg, libwebp, libaom, libavif) are vendored in `deps/` with
+The C libraries (libdeflate, mozjpeg, libwebp, libaom, libavif, lunasvg, plutovg) are vendored in `deps/` with
 their licenses and upstream commits (see `deps/README.md`). `build.zig`
 compiles them with Zig's C compiler, so there is no CMake and no system
 library dependency.
@@ -123,6 +195,9 @@ library dependency.
   written by Pillow and ImageMagick).
 - `test/parity.test.mjs`: every operation compared with `@napi-rs/image` on
   the same input.
+- `test/transformer-svg.test.mjs`: upstream's `transformer-svg.spec.mjs`.
+- `test/svg-parity.test.mjs`: `fromSvg()` compared with `@napi-rs/image`
+  (sizes, errors, backgrounds, and rendering with a pixel metric).
 - `test/todo.test.mjs`: upstream tests for features that are not ported yet.
 
 ## License

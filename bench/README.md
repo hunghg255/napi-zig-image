@@ -60,6 +60,25 @@ inputs are that PNG encoded by `@napi-rs/image` with default options.
 | encode BMP | 2.78 ms | 2.56 ms | (no BMP) | 2789498 B (both) |
 | decode BMP | 4.94 ms | **3.46 ms** | (no BMP) | |
 
+### SVG (`micro.mjs`, `BENCH_TIME=1500`, median)
+
+`test/fixtures/input-debian.svg` rendered at 1600x1600 (upstream's
+power-of-two upscale; sharp gets the matching density). `fromSvg()` itself
+is synchronous on both sides; the timed promise is the `rawPixels()` /
+`png()` that follows.
+
+| Operation | napi-zig-image | @napi-rs/image | sharp (librsvg) | Output size (zig / rs / sharp) |
+| --- | ---: | ---: | ---: | --- |
+| `fromSvg(svg).rawPixels()` | 17.23 ms | 19.67 ms | **13.56 ms** | 10240000 B (all) |
+| `fromSvg(svg).png()` | 47.51 ms | 32.27 ms | **24.36 ms** | 78454 / 54937 / 83233 B |
+
+Rendering (lunasvg + plutovg) is slightly faster than resvg. The `png()`
+row is slower because of this port's PNG encoder on a large, mostly
+transparent image (about 30 ms against upstream's 15 ms for the same
+pixels), not the rendering; and plutovg's anti-aliased edges have more
+distinct values than tiny-skia's, so the PNG is larger (upstream's own
+pixels encode to 53175 B here).
+
 ### Optimizers (`micro.mjs`, `BENCH_TIME=1500`, median)
 
 Same inputs. `losslessCompressPng` and `pngQuantize` use several threads on

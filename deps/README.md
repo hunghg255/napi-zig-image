@@ -64,7 +64,10 @@ upstream license file.
   (`plutovg-blend.c`; upstream plutovg interpolates premultiplied colors,
   which darkens gradients between stops of different opacity), and
   ellipses and rounded rectangles start at the point SVG says
-  (`plutovg-path.c`), so that dash patterns line up with resvg's.
+  (`plutovg-path.c`), so that dash patterns line up with resvg's, and the
+  font and glyph caches are locked with a pthread mutex on POSIX
+  (`plutovg-font.c`; upstream only locks on Windows or with C11
+  `threads.h`).
 
 ## Why libaom for AVIF decoding too (and no dav1d)
 
