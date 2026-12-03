@@ -1,0 +1,15 @@
+.zig-cache/
+.zig-cache-napi-*/
+zig-out/
+zig-pkg/
+node_modules/
+*.node
+binding.d.ts
+index.mjs
+npm/
+*.wasm
+*.wasm32-wasi*.cjs
+*.wasm32-wasi*.mjs
+*.wasm32-wasi*.d.mts
+*.wasm32-wasi*.d.cts
+/wasm/
