@@ -102,6 +102,10 @@ pub const Source = struct {
     exif_arena: std.heap.ArenaAllocator = .init(gpa),
     exif: []const exif.Entry = &.{},
     orientation: ?u16 = null,
+    /// The EXIF of a JPEG or TIFF, parsed with the decode (the input bytes
+    /// are freed then) and reported once `with_exif` is asked for.
+    pending_exif: []const exif.Entry = &.{},
+    pending_orientation: ?u16 = null,
 
     /// Copies `bytes`: the JS buffer may change or go away.
     pub fn fromBytes(bytes: []const u8) !*Source {
@@ -156,10 +160,8 @@ pub const Source = struct {
         }
         if (with_exif and !self.exif_parsed) {
             if (self.format == .jpeg or self.format == .tiff) {
-                if (exif.parse(self.exif_arena.allocator(), self.bytes) catch null) |e| {
-                    self.exif = e.entries;
-                    self.orientation = e.orientation;
-                }
+                self.exif = self.pending_exif;
+                self.orientation = self.pending_orientation;
             }
             self.exif_parsed = true;
         }
@@ -215,6 +217,19 @@ pub const Source = struct {
             },
         };
         self.decoded = img;
+        if (!self.exif_parsed and (fmt == .jpeg or fmt == .tiff)) {
+            if (exif.parse(self.exif_arena.allocator(), self.bytes) catch null) |e| {
+                self.pending_exif = e.entries;
+                self.pending_orientation = e.orientation;
+            }
+        }
+        // Nothing reads the input after this. Freeing it now, rather than
+        // with the Transformer (whose finalizer can run much later), lets
+        // the next allocations reuse its pages instead of faulting in new
+        // ones: for a large uncompressed file that is a good part of the
+        // decode time.
+        gpa.free(self.bytes);
+        self.bytes = &.{};
     }
 };
 
