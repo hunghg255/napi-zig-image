@@ -21,15 +21,36 @@ const malloc_vtable: std.mem.Allocator.VTable = .{
     .free = mallocFree,
 };
 
-const max_malloc_align = @alignOf(std.c.max_align_t);
+/// The alignment plain `malloc` guarantees. Not `@alignOf(max_align_t)`:
+/// Zig takes that from `long double`, which is a `double` on Apple Silicon
+/// and on 64-bit MSVC/ARM64 Windows, giving 8, while the allocators there
+/// return 16-byte aligned blocks (as glibc and musl do on 64-bit targets).
+/// 8 made every `i128`/`u128` allocation (the quantizer's accumulators)
+/// fail as "Out of memory" on macOS arm64.
+const malloc_align: usize = blk: {
+    const builtin = @import("builtin");
+    const c_align = @alignOf(std.c.max_align_t);
+    if (@sizeOf(usize) >= 8 and (builtin.os.tag.isDarwin() or builtin.os.tag == .windows)) break :blk @max(c_align, 16);
+    break :blk c_align;
+};
+
+/// Larger alignments go through `posix_memalign`, whose blocks `free`
+/// releases too. Windows has no such call (`_aligned_malloc` needs
+/// `_aligned_free`), so they fail there.
+const has_memalign = @import("builtin").os.tag != .windows;
 
 fn mallocAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
-    if (alignment.toByteUnits() > max_malloc_align) return null;
-    return @ptrCast(std.c.malloc(@max(len, 1)) orelse return null);
+    const a = alignment.toByteUnits();
+    if (a <= malloc_align) return @ptrCast(std.c.malloc(@max(len, 1)) orelse return null);
+    if (!has_memalign) return null;
+    var ptr: ?*anyopaque = null;
+    if (std.c.posix_memalign(&ptr, @max(a, @sizeOf(usize)), @max(len, 1)) != 0) return null;
+    return @ptrCast(ptr orelse return null);
 }
 
 fn mallocRemap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, _: usize) ?[*]u8 {
-    if (alignment.toByteUnits() > max_malloc_align) return null;
+    // `realloc` keeps only malloc's own alignment; the caller copies.
+    if (alignment.toByteUnits() > malloc_align) return null;
     return @ptrCast(std.c.realloc(memory.ptr, @max(new_len, 1)) orelse return null);
 }
 
@@ -261,6 +282,27 @@ pub const deflate = struct {
     pub extern fn libdeflate_free_decompressor(d: *Decompressor) void;
     pub extern fn libdeflate_crc32(crc: u32, buf: [*]const u8, len: usize) u32;
 };
+
+test "malloc_allocator: 128-bit integers and over-aligned blocks" {
+    const gpa = malloc_allocator;
+    // The quantizer's accumulators: 16-byte alignment on every target.
+    comptime std.debug.assert(malloc_align >= @alignOf(i128));
+    const wide = try gpa.alloc(i128, 37);
+    defer gpa.free(wide);
+    try std.testing.expect(std.mem.isAligned(@intFromPtr(wide.ptr), @alignOf(i128)));
+    @memset(wide, -1);
+    var list: std.ArrayList(u128) = .empty;
+    defer list.deinit(gpa);
+    for (0..1000) |i| try list.append(gpa, i);
+    try std.testing.expectEqual(@as(u128, 999), list.items[999]);
+    if (!has_memalign) return;
+    inline for (.{ 32, 64, 4096, 16384 }) |a| {
+        const buf = try gpa.alignedAlloc(u8, .fromByteUnits(a), 100);
+        defer gpa.free(buf);
+        try std.testing.expect(std.mem.isAligned(@intFromPtr(buf.ptr), a));
+        @memset(buf, 7);
+    }
+}
 
 test "guessFormat" {
     try std.testing.expectEqual(Format.png, guessFormat("\x89PNG\r\n\x1a\n....").?);
