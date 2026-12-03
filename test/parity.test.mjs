@@ -192,13 +192,6 @@ test('errors carry upstream messages and codes', async () => {
   })
 })
 
-test('features not ported yet throw a clear error', async () => {
-  const t = new zig.Transformer(PNG)
-  const notYet = /not implemented yet/
-  assert.throws(() => t.heicSync(), notYet)
-  await assert.rejects(() => t.heic(), notYet)
-})
-
 test('an aborted signal rejects with its reason', async () => {
   const controller = new AbortController()
   controller.abort(new Error('stop'))

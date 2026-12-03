@@ -32,6 +32,8 @@ phase 2: AVIF and the image-rs formats; phase 3: SVG).
 | Encode JPEG (`jpeg(quality)`) | mozjpeg |
 | Encode WebP (`webp(quality)`, `webpLossless()`) | libwebp |
 | Encode and decode AVIF (`avif(AvifConfig)`) | libavif + libaom (encoder and decoder) |
+| Decode JPEG XL (first frame, upright, converted to sRGB; PQ / HLG tone mapped as upstream's `jxl_hdr.rs`) | libjxl 0.13 decoder + skcms; HDR tone mapping ported to Zig (`src/jxl_hdr.zig`) |
+| Encode and decode HEIC (`heic(HeicConfig)`), macOS and Windows only | the OS codec: ImageIO / CoreGraphics on macOS, WIC on Windows (`src/heic*.zig`); other platforms fail with upstream's message |
 | Decode TIFF (strips, tiles, planar; none / LZW / PackBits / Deflate; predictors; gray 1/8/16, RGB(A) 8/16/32F, CMYK) | Zig port of the `tiff` crate (`src/formats/tiff.zig`) |
 | Decode BMP (1-32 bits, bitfields, RLE4/8), ICO (PNG and BMP entries), PNM (P1-P7), DDS (DXT1/3/5), Radiance HDR | Zig ports of image-rs' codecs (`src/formats/`) |
 | Encode BMP, ICO, TIFF, PNM (PAM), TGA (`bmp()`, `ico()`, `tiff()`, `pnm()`, `tga()`) | Zig, byte-identical to upstream (ICO: same header, see below) |
@@ -51,13 +53,10 @@ phase 2: AVIF and the image-rs formats; phase 3: SVG).
 Each of these exists in the API and throws or rejects with a clear
 "not implemented yet" error.
 
-- [ ] **HEIC**: `heic()`/`heicSync()` and decoding (ImageIO on macOS, WIC on Windows)
 - [ ] TIFF with JPEG or CCITT Group 4 compression (upstream: zune-jpeg / fax34)
-- [ ] **JPEG XL** decoding
 - [ ] the wasm (`wasm32-wasi`) build and the `__napiBindingTarget` export
 - [ ] run-time CPU dispatch (AVX2 / Neon) for the Zig `@Vector` kernels
 
-The upstream tests for these features are in `test/todo.test.mjs` as `todo`.
 
 ## Differences from @napi-rs/image
 
@@ -87,13 +86,24 @@ The upstream tests for these features are in `test/todo.test.mjs` as `todo`.
   TGA, which image-rs never detects) fail with upstream's message, and
   `farbfeld()` fails as upstream's does. TIFF with JPEG or Group 4
   compression fails as an unsupported compression (upstream decodes it).
+- **JPEG XL** is decoded with libjxl and skcms (upstream: jxl-rs and
+  moxcms). Lossless sRGB, PQ / HLG (non-XYB) and orientation fixtures match
+  upstream exactly; wide-gamut and lossy files are within 1 level. Upstream's
+  tone mapping is ported, but XYB-coded HDR files go through a different
+  inverse XYB / colour pipeline, so they can differ by much more (up to
+  ~5000 of 65535 on saturated PQ colours); against libjxl's own `djxl` this
+  port is the closer one. The error messages after the
+  "Decode jxl image failed: " prefix are libjxl's, not jxl-rs'.
+- **HEIC** goes through the same OS APIs as upstream; the frameworks / COM
+  interfaces are loaded at run time (dlopen on macOS, vtables on Windows),
+  so cross-compiling needs no SDK.
 - **PNG decoding** does not check chunk CRCs (the png crate rejects a
   critical chunk with a bad CRC).
 - **SVG** is rendered by a different renderer; see [SVG](#svg).
-- The binary is 8.0-11.2 MB per target (upstream: about 22 MB); libaom (AV1
-  encoder and decoder with its SIMD) is about 5.5-7.8 MB of it, and SVG
-  (lunasvg, plutovg, the Zig front end and the libc++ they need) about
-  0.8-1.1 MB.
+- The binary is about 9-13 MB per target (upstream: about 22 MB); libaom (AV1
+  encoder and decoder with its SIMD) is about 5.5-7.8 MB of it, libjxl
+  (with libc++) 1.1-1.6 MB, and SVG (lunasvg, plutovg, the Zig front end)
+  about 0.8-1.1 MB.
 
 ## SVG
 
@@ -178,7 +188,7 @@ npm run test:zig     # Zig unit tests (zig build test)
 npm run bench        # see bench/README.md
 ```
 
-The C libraries (libdeflate, mozjpeg, libwebp, libaom, libavif, lunasvg, plutovg) are vendored in `deps/` with
+The C/C++ libraries (libdeflate, mozjpeg, libwebp, libaom, libavif, libjxl, Highway, skcms, lunasvg, plutovg) are vendored in `deps/` with
 their licenses and upstream commits (see `deps/README.md`). `build.zig`
 compiles them with Zig's C compiler, so there is no CMake and no system
 library dependency.
@@ -193,12 +203,15 @@ library dependency.
   against `@napi-rs/image`: pixels, metadata, encoder bytes and the errors
   for truncated and corrupted files (fixtures in `test/fixtures/formats`,
   written by Pillow and ImageMagick).
+- `test/jxl.test.mjs`: upstream's `jxl.spec.mjs`, plus every JXL fixture
+  compared with `@napi-rs/image`.
+- `test/heic.test.mjs`: upstream's `heic.spec.mjs` with its platform gating
+  (the ImageIO / WIC tests run on the macOS and Windows CI runners only).
 - `test/parity.test.mjs`: every operation compared with `@napi-rs/image` on
   the same input.
 - `test/transformer-svg.test.mjs`: upstream's `transformer-svg.spec.mjs`.
 - `test/svg-parity.test.mjs`: `fromSvg()` compared with `@napi-rs/image`
   (sizes, errors, backgrounds, and rendering with a pixel metric).
-- `test/todo.test.mjs`: upstream tests for features that are not ported yet.
 
 ## License
 

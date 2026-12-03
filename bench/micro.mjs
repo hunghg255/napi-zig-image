@@ -40,6 +40,11 @@ const SVG = readFileSync(join(ROOT, 'test/fixtures/input-debian.svg'))
 const svgWidth = (await sharp(SVG).metadata()).width
 const SVG_DENSITY = (72 * napirs.Transformer.fromSvg(SVG).metadataSync().width) / svgWidth
 
+// The same image as JPEG XL (bench/*.jxl, made with libjxl 0.7's encoder,
+// effort 7): VarDCT at distance 1 and lossless (modular).
+const JXL_D1 = readFileSync(join(ROOT, 'bench/un-optimized-d1.jxl'))
+const JXL_LOSSLESS = readFileSync(join(ROOT, 'bench/un-optimized-lossless.jxl'))
+
 const cases = {
   'decode PNG': {
     'napi-zig-image': () => new zig.Transformer(PNG).rawPixels(),
@@ -150,6 +155,15 @@ const cases = {
     'napi-zig-image': () => zig.Transformer.fromSvg(SVG).png(),
     '@napi-rs/image': () => napirs.Transformer.fromSvg(SVG).png(),
     sharp: () => sharp(SVG, { density: SVG_DENSITY }).png().toBuffer(),
+  },
+  // (sharp's prebuilt libvips has no JPEG XL support.)
+  'decode JXL (lossy, d1)': {
+    'napi-zig-image': () => new zig.Transformer(JXL_D1).rawPixels(),
+    '@napi-rs/image': () => new napirs.Transformer(JXL_D1).rawPixels(),
+  },
+  'decode JXL (lossless)': {
+    'napi-zig-image': () => new zig.Transformer(JXL_LOSSLESS).rawPixels(),
+    '@napi-rs/image': () => new napirs.Transformer(JXL_LOSSLESS).rawPixels(),
   },
 }
 

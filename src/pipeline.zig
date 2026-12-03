@@ -12,6 +12,8 @@ const ops = @import("ops.zig");
 const resize = @import("resize.zig");
 const avif = @import("avif.zig");
 const formats = @import("formats.zig");
+const jxl = @import("jxl.zig");
+const heic = @import("heic.zig");
 
 const Image = image.Image;
 const ColorType = image.ColorType;
@@ -193,8 +195,18 @@ pub const Source = struct {
                     error.Avif => return self.fail(.init(.InvalidArg, "Decode avif image failed libavif error: {d}", .{code})),
                 };
             },
-            .heic => return self.fail(notImplemented("Decoding HEIC")),
-            .jxl => return self.fail(notImplemented("Decoding JPEG XL")),
+            .heic => blk: {
+                var hf: heic.Failure = .{};
+                const d = heic.decode(self.bytes, &hf) catch
+                    return self.fail(.init(if (hf.invalid_arg) .InvalidArg else .GenericFailure, "{s}", .{hf.slice()}));
+                // ImageIO's orientation (not applied), kept whatever `with_exif` is.
+                self.orientation = d.orientation;
+                break :blk d.image;
+            },
+            .jxl => jxl.decode(self.bytes, &msg) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.DecodeFailed => return self.fail(.init(.InvalidArg, "Decode jxl image failed: {s}", .{msg.slice()})),
+            },
             // Not among upstream's image-rs features (nor ported here).
             .gif, .openexr, .farbfeld, .qoi, .svg, .tga => return self.fail(.init(.InvalidArg, "Decode image failed The image format {s} is not supported", .{debugName(fmt)})),
             .tiff, .bmp, .ico, .pnm, .dds, .hdr => formats.decode(fmt, self.bytes, &msg) catch |err| switch (err) {
@@ -400,6 +412,9 @@ pub fn metadata(arena: Allocator, source: *Source, args: *const Args, with_exif:
     if (with_exif) {
         out.exif = uniqueEntries(arena, meta.exif, if (rotation_applied) "Orientation" else null) catch return oom(failure);
         if (!rotation_applied) out.orientation = meta.orientation;
+    } else if (!rotation_applied and meta.format == .heic) {
+        // The decoder's orientation, not EXIF: upstream always reports it.
+        out.orientation = meta.orientation;
     }
     return out;
 }
@@ -424,6 +439,7 @@ pub const EncodeOptions = union(enum) {
     webp: u32,
     webp_lossless,
     avif: avif.Config,
+    heic: heic.Config,
     /// The formats image-rs' `DynamicImage::write_to` encodes upstream.
     image_rs: formats.Encoder,
     raw,
@@ -519,6 +535,11 @@ fn encodeImage(img: Image, options: EncodeOptions, failure: *Failure) error{Fail
                 error.OutOfMemory => oom(failure),
                 error.Avif => fail(failure, .InvalidArg, "libavif error: {d}", .{code}),
             };
+        },
+        .heic => |config| {
+            var hf: heic.Failure = .{};
+            return heic.encode(img, config, &hf) catch
+                fail(failure, if (hf.invalid_arg) .InvalidArg else .GenericFailure, "{s}", .{hf.slice()});
         },
         .image_rs => |enc| {
             var msg: codecs.Message = .{};

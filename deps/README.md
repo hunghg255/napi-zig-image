@@ -15,6 +15,9 @@ upstream license file.
 | [libavif](https://github.com/AOMediaCodec/libavif) | v1.4.2 | `c5240fc79fe5c2407e10afd35f5505ef6333ea49` | BSD-2-Clause (`libavif/LICENSE`) | AVIF container, RGB <-> YUV |
 | [lunasvg](https://github.com/sammycage/lunasvg) | v3.5.0 (master) | `470e78e2953dcf0d4b46322d64eed6ca84156fec` | MIT (`lunasvg/LICENSE`) | SVG parsing, styling and layout (`fromSvg`) |
 | [plutovg](https://github.com/sammycage/plutovg) | v1.3.3 (master) | `557a81886f082cd57532cab0a9880e8393ecf52c` | MIT (`plutovg/LICENSE`); its rasterizer and stroker are FreeType's, under the FTL (`plutovg/source/FTL.TXT`) | 2D rasterization for lunasvg, fonts (stb_truetype) |
+| [libjxl](https://github.com/libjxl/libjxl) | v0.13.0 | `5a7da83447212fe4900fc29ce97430b881caa67e` | BSD-3-Clause + patent grant (`libjxl/LICENSE`, `libjxl/PATENTS`) | JPEG XL decode (decoder only) |
+| [Highway](https://github.com/google/highway) | 1.2.0 | `457c891775a7397bdb0376bb1031e6e027af1c48` | Apache-2.0 or BSD-3-Clause (`highway/LICENSE`, `highway/LICENSE-BSD3`) | SIMD for libjxl |
+| [skcms](https://skia.googlesource.com/skcms) | (libjxl's submodule) | `96d9171c94b937a1b5f0293de7309ac16311b722` | BSD-3-Clause (`skcms/LICENSE`) | colour management for libjxl (ICC -> sRGB) |
 
 ## What was taken
 
@@ -68,6 +71,35 @@ upstream license file.
   font and glyph caches are locked with a pthread mutex on POSIX
   (`plutovg-font.c`; upstream only locks on Windows or with C11
   `threads.h`).
+
+- **libjxl**: the public headers (`lib/include/jxl`), the 76 sources of
+  the decoder (`JPEGXL_INTERNAL_DEC_SOURCES` plus `cms/jxl_cms.cc`) and the
+  internal headers they include (taken from the compiler's dependency
+  files). Built without JPEG reconstruction and without metadata boxes
+  (`JPEGXL_ENABLE_TRANSCODE_JPEG=0`, `JPEGXL_ENABLE_BOXES=0`), so brotli is
+  not needed. `config/jxl/` replaces the CMake-generated `jxl_export.h`,
+  `jxl_cms_export.h` and `version.h`.
+- **Highway**: `hwy/` headers (without the PPC, RISC-V and WASM ops and the
+  tests) and the five runtime sources libjxl links (`abort`, `targets`,
+  `per_target`, `print`, `aligned_allocator`). On x86-64, libjxl's SIMD
+  code is compiled for SSE2, SSE4 and AVX2 and picked at run time
+  (AVX-512 and SSSE3 off, to keep the size down); on AArch64 the static
+  NEON target only.
+- **skcms**: `skcms.cc`, `skcms.h`, `src/` with the baseline transform only
+  (`SKCMS_DISABLE_HSW` / `SKCMS_DISABLE_SKX`): libjxl only uses it to
+  build transforms to sRGB, not on its hot path.
+
+## Why libjxl for JPEG XL (and not J40 or a port of jxl-rs)
+
+Upstream decodes with jxl-rs (Rust) and moxcms. A Zig addon can link C or
+C++ only. libjxl is the reference decoder and the only complete one in C or
+C++ (J40 is a single-file C decoder that does not cover the whole format
+and is no longer maintained), so it decodes every file jxl-rs does and its
+CMS output matches djxl's. It is big - with libc++ and the HEIC glue it
+adds 1.1 MB to the addon on AArch64 and 1.6 MB on x86-64 (three SIMD
+levels) - but it is the only option that keeps the format's full coverage
+and cross-compiles with Zig's clang for all eight targets. Upstream's PQ / HLG tone mapping (`jxl_hdr.rs`) is ported to Zig
+on top of it (`src/jxl_hdr.zig`).
 
 ## Why libaom for AVIF decoding too (and no dav1d)
 

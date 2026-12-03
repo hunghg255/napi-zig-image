@@ -2,6 +2,7 @@ const std = @import("std");
 const napi = @import("napi");
 const avif = @import("build/avif.zig");
 const svg = @import("build/svg.zig");
+const jxl = @import("build/jxl.zig");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -22,6 +23,8 @@ pub fn build(b: *std.Build) void {
     const avif_lib = avif.addLibrary(b, target, c_optimize, jpeg_simd);
     // lunasvg + plutovg (build/svg.zig).
     const svg_lib = svg.addLibrary(b, target, c_optimize);
+    // The libjxl decoder, Highway and skcms (build/jxl.zig), in C++.
+    const jxl_lib = jxl.addLibrary(b, target, c_optimize);
 
     const addon = napi.addAddon(b, .{
         .name = "napi-zig-image",
@@ -39,6 +42,7 @@ pub fn build(b: *std.Build) void {
     addon.module.linkLibrary(codecs);
     addon.module.linkLibrary(avif_lib);
     addon.module.linkLibrary(svg_lib);
+    addon.module.linkLibrary(jxl_lib);
     // Installs napi-zig-image.node and binding.d.ts into the prefix (zig-out/).
     addon.install(b);
 
@@ -52,6 +56,7 @@ pub fn build(b: *std.Build) void {
     unit.root_module.linkLibrary(codecs);
     unit.root_module.linkLibrary(avif_lib);
     unit.root_module.linkLibrary(svg_lib);
+    unit.root_module.linkLibrary(jxl_lib);
     const test_step = b.step("test", "Run the Zig unit tests");
     test_step.dependOn(&b.addRunArtifact(unit).step);
 }

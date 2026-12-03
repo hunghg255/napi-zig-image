@@ -59,6 +59,14 @@ inputs are that PNG encoded by `@napi-rs/image` with default options.
 | decode TIFF | 2.84 ms | **1.98 ms** | 3.23 ms | |
 | encode BMP | 2.78 ms | 2.56 ms | (no BMP) | 2789498 B (both) |
 | decode BMP | 4.94 ms | **3.46 ms** | (no BMP) | |
+| decode JXL (lossy, distance 1)¹ | 26.62 ms | **18.58 ms** | (no JXL) | |
+| decode JXL (lossless)¹ | **126.62 ms** | 135.34 ms | (no JXL) | |
+
+¹ Measured later, on the portable `linux-x64-gnu` build, with
+`BENCH_TIME=3000` (the machine was faster then: decode PNG took 6.59 /
+5.71 / 9.58 ms). The inputs are `bench/un-optimized-d1.jxl` and
+`bench/un-optimized-lossless.jxl`, the PNG fixture encoded by libjxl 0.7's
+encoder at effort 7. sharp's prebuilt libvips has no JPEG XL support.
 
 ### SVG (`micro.mjs`, `BENCH_TIME=1500`, median)
 
@@ -103,6 +111,10 @@ transcode.
   same time per image and writes files about 20% smaller; with four images
   in flight, each using every core, it is slower (9 against 12 ops/s).
   Decoding is libaom here and dav1d upstream; the pixels are identical.
+- **JPEG XL** is libjxl 0.13 here (one thread, SSE2/SSE4/AVX2 picked at
+  run time) and jxl-rs upstream. The lossless (modular) file decodes about
+  as fast; the lossy (VarDCT) one is about 40% slower here. The pixels are
+  identical for the lossless file and within 1 level for the lossy one.
 - **TIFF and BMP** here are uncompressed 2.8 MB files: the time is mostly
   memory traffic (allocating, filling and copying the image out to a
   `Buffer`), and this port is up to about 1.5 ms slower. The encoded bytes are
