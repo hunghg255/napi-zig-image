@@ -34,8 +34,8 @@ upstream license file.
   they are selected at run time on a baseline x86-64 build.
 
 - **libaom**: the sources and headers of the `aom`, `aom_dsp`, `aom_mem`,
-  `aom_ports`, `aom_scale`, `aom_util`, `av1` (encoder and decoder) and
-  `third_party` (`fastfeat`, `SVT-AV1`, `vector`, `x86inc`) trees that a
+  `aom_ports`, `aom_scale`, `aom_util`, `av1` (encoder and decoder), `common` and
+  `third_party` (`fastfeat`, `vector`, `x86inc`) trees that a
   CMake build of the static library actually compiles (taken from its
   dependency files), plus their license files. No tests, tools, examples,
   docs or the libwebm / libyuv / googletest third-party trees.

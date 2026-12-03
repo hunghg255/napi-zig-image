@@ -2,7 +2,7 @@
 //! library, with Zig's C compiler: no CMake. Used by `build.zig`.
 //!
 //! libaom's SIMD is chosen at run time (its RTCD tables): on x86-64 the
-//! SSE2 ... AVX2 sources are compiled with their own `-m` flags and the
+//! SSE2 ... AVX2 sources are compiled with their own target features and the
 //! NASM sources are assembled when `nasm` is on the PATH; on AArch64 the
 //! Neon sources are always built, and the DotProd / I8MM / CRC32 ones with
 //! those features enabled per file. Any other architecture gets the C code.
@@ -47,16 +47,24 @@ pub fn addLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     m.addCSourceFiles(.{ .root = root, .files = &files.aom_c, .flags = common_flags });
     switch (t.cpu.arch) {
         .x86_64 => if (nasm) |nasm_path| {
-            const groups = [_]struct { []const []const u8, []const u8 }{
-                .{ &files.aom_sse2, "-msse2" },
-                .{ &files.aom_sse3, "-msse3" },
-                .{ &files.aom_ssse3, "-mssse3" },
-                .{ &files.aom_sse4_1, "-msse4.1" },
-                .{ &files.aom_sse4_2, "-msse4.2" },
-                .{ &files.aom_avx, "-mavx" },
-                .{ &files.aom_avx2, "-mavx2" },
+            // (Target features rather than `-m` flags: Zig passes the target
+            // CPU's feature set explicitly, which `-mavx2` does not override
+            // when cross-compiling for a baseline CPU.)
+            const groups = [_]struct { []const []const u8, []const []const u8 }{
+                .{ &files.aom_sse2, &.{"+sse2"} },
+                .{ &files.aom_sse3, &.{ "+sse2", "+sse3" } },
+                .{ &files.aom_ssse3, &.{ "+sse2", "+sse3", "+ssse3" } },
+                .{ &files.aom_sse4_1, &.{ "+sse2", "+sse3", "+ssse3", "+sse4.1" } },
+                .{ &files.aom_sse4_2, &.{ "+sse2", "+sse3", "+ssse3", "+sse4.1", "+sse4.2", "+crc32", "+popcnt" } },
+                .{ &files.aom_avx, &.{ "+sse2", "+sse3", "+ssse3", "+sse4.1", "+sse4.2", "+popcnt", "+avx" } },
+                .{ &files.aom_avx2, &.{ "+sse2", "+sse3", "+ssse3", "+sse4.1", "+sse4.2", "+popcnt", "+avx", "+avx2" } },
             };
-            for (groups) |g| m.addCSourceFiles(.{ .root = root, .files = g[0], .flags = b.dupeStrings(common_flags ++ .{g[1]}) });
+            for (groups) |g| {
+                var flags: std.ArrayList([]const u8) = .empty;
+                flags.appendSlice(b.allocator, common_flags) catch @panic("OOM");
+                for (g[1]) |f| flags.appendSlice(b.allocator, &.{ "-Xclang", "-target-feature", "-Xclang", f }) catch @panic("OOM");
+                m.addCSourceFiles(.{ .root = root, .files = g[0], .flags = flags.items });
+            }
             addAomAsm(b, lib, target, nasm_path);
         },
         .aarch64 => {
