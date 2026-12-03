@@ -1,0 +1,135 @@
+# Build every target on one Linux runner (Zig cross-compiles), test the
+# binaries on each OS, and publish to npm when a v* tag is pushed.
+#
+# Every binary, darwin-x64 included, is cross-compiled by the build job:
+# no Intel Mac is needed to build. The darwin-x64 binary is tested on an
+# Apple silicon runner with an x64 Node.js, which runs under Rosetta 2
+# (GitHub is retiring its Intel macOS runners; while it has them,
+# `macos-15-intel` with the default architecture would do as well).
+#
+# Publishing uses npm trusted publishing (OIDC): no token. On npmjs.com,
+# each package - the main one and every npm/<target> one - must trust this
+# repository's ci.yml, with "npm publish" among its allowed actions (from
+# npm 11.15: npm trust github <package> --repo <owner>/<repo> --file ci.yml
+# --allow-publish). A package must exist on npm before it can trust a
+# workflow, so each package's first version is published another way:
+# from your machine (napi-zig publish), or with an npm token in the
+# NPM_TOKEN repository secret, which this job uses for any package that
+# does not trust it. Where a package trusts it, trusted publishing wins.
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: 0.17.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # mozjpeg's x86-64 SIMD is NASM assembly (Linux, macOS and Windows
+      # x64 objects are all assembled here).
+      - run: sudo apt-get update && sudo apt-get install -y nasm
+      - run: npm ci
+      # The Zig unit tests (codecs, pixel operations, EXIF), natively.
+      - run: zig build test --summary all
+      - run: npx napi-zig build --all
+      - uses: actions/upload-artifact@v7
+        with:
+          name: binaries
+          # (*.wasm, their loaders and declarations: the wasm32-wasi
+          # targets, if listed in "napi.targets".)
+          path: |
+            *.node
+            *.wasm
+            *.wasm32-wasi*.cjs
+            *.wasm32-wasi*.d.mts
+            index.mjs
+          if-no-files-found: error
+
+  test:
+    needs: build
+    name: test (${{ matrix.os }}, node ${{ matrix.node }}${{ matrix.arch != 'native' && format(', {0}', matrix.arch) || '' }})
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+        node: [22, 24]
+        arch: [native]
+        include:
+          # darwin-x64: an x64 Node.js under Rosetta 2 on Apple silicon.
+          # (A value of its own for arch, so that this is one more job.)
+          - os: macos-latest
+            node: 24
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          # (Empty: the runner's own architecture.)
+          architecture: ${{ matrix.arch != 'native' && matrix.arch || '' }}
+      - run: node -p "process.platform + '-' + process.arch"
+      # The tests compare with @napi-rs/image (a dev dependency).
+      - run: npm ci
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries
+      - run: npm test
+
+  publish:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      # Node.js 24: its npm (11.5.1 or later) publishes with trusted
+      # publishing. No cache in a job that can publish.
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - run: npm install
+      - uses: actions/download-artifact@v8
+        with:
+          name: binaries
+      # npm only accepts trusted publishing and the provenance statement
+      # for a package whose "repository" is this repository: without one in
+      # package.json, it names this one (artifacts copies it into the
+      # platform packages).
+      - name: Name the repository in package.json
+        run: |
+          if [ "$(npm pkg get repository)" = "{}" ]; then
+            npm pkg set repository.type=git "repository.url=git+${{ github.server_url }}/${{ github.repository }}.git"
+          fi
+      - run: npx napi-zig artifacts
+      # (Trusted publishing makes the provenance statement anyway; with a
+      # token, --provenance asks for it. A private repository gets none:
+      # remove --provenance there.)
+      - run: npx napi-zig publish --provenance
+        env:
+          # Empty without the secret: npm then sends no token (until trusted
+          # publishing gives it one).
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
