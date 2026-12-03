@@ -195,8 +195,6 @@ test('errors carry upstream messages and codes', async () => {
 test('features not ported yet throw a clear error', async () => {
   const t = new zig.Transformer(PNG)
   const notYet = /not implemented yet/
-  assert.throws(() => t.heicSync(), notYet)
-  await assert.rejects(() => t.heic(), notYet)
   assert.throws(() => zig.Transformer.fromSvg('<svg/>'), notYet)
 })
 

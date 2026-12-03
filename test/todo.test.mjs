@@ -18,4 +18,3 @@ const svg = [
 ]
 for (const name of svg) test(`transformer-svg: ${name}`, { todo: 'SVG rendering (resvg) is not ported yet' })
 
-test('heic.spec.mjs (HEIC through ImageIO / WIC)', { todo: 'HEIC is not ported yet' })
