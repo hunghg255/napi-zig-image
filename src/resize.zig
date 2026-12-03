@@ -521,6 +521,7 @@ inline fn pack(comptime n: usize, acc: @Vector(n, i32), precision: u5) @Vector(n
 
 /// Interleaves two vectors: `a0 b0 a1 b1 ...`.
 fn interleaveMask(comptime n: usize) [2 * n]i32 {
+    @setEvalBranchQuota(100_000);
     var m: [2 * n]i32 = undefined;
     for (0..n) |i| {
         m[2 * i] = @intCast(i);
@@ -556,6 +557,7 @@ inline fn vertChunk(comptime n: usize, src: [*]const u8, stride: usize, ks: []co
 }
 
 fn pairMask(comptime n: usize) [2 * n]i32 {
+    @setEvalBranchQuota(100_000);
     var m: [2 * n]i32 = undefined;
     for (0..2 * n) |i| m[i] = @intCast(i % 2);
     return m;
@@ -580,6 +582,7 @@ pub fn fastVertC(a: *const FastVertArgs) callconv(.c) void {
 /// Byte shuffle of `t` RGBA pixels into channel pairs of consecutive
 /// pixels: `r0 r1 g0 g1 b0 b1 a0 a1 r2 r3 ...`.
 fn channelPairMask(comptime t: usize) [4 * t]i32 {
+    @setEvalBranchQuota(100_000);
     var m: [4 * t]i32 = undefined;
     for (0..t / 2) |pair| {
         for (0..4) |ch| {

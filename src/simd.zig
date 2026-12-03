@@ -192,6 +192,7 @@ pub inline fn maddGeneric(comptime n: usize, a: @Vector(2 * n, i16), b: @Vector(
 }
 
 fn evenOdd(comptime n: usize, comptime first: usize) [n]i32 {
+    @setEvalBranchQuota(100_000);
     var m: [n]i32 = undefined;
     for (0..n) |i| m[i] = @intCast(2 * i + first);
     return m;
