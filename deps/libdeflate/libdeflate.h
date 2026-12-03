@@ -163,6 +163,17 @@ libdeflate_gzip_compress_bound(struct libdeflate_compressor *compressor,
 LIBDEFLATEAPI void
 libdeflate_free_compressor(struct libdeflate_compressor *compressor);
 
+/*
+ * napi-zig-image: with keep > 0, the lazy compressors (levels 5-9) insert only
+ * the last 'keep' positions of a match of at least the level's "nice" length
+ * into the matchfinder, instead of every position. Long runs (transparent or
+ * flat areas) compress several times faster, and to about the same size. The
+ * output differs from libdeflate's; keep = 0 (the default) restores it.
+ */
+LIBDEFLATEAPI void
+libdeflate_nzi_set_sparse_insertion(struct libdeflate_compressor *compressor,
+				    unsigned keep);
+
 /* ========================================================================== */
 /*                             Decompression                                  */
 /* ========================================================================== */

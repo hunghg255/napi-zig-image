@@ -18,6 +18,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const resize = @import("resize.zig");
+const png = @import("png.zig");
 
 /// The dispatched kernels, as C-ABI function pointers: the tables come
 /// from different compilations.
@@ -29,6 +30,7 @@ pub const Kernels = extern struct {
     resize_vert_u8: *const fn (*const resize.ResizeVertArgs) callconv(.c) void,
     resize_vert_u16: *const fn (*const resize.ResizeVertArgs) callconv(.c) void,
     resize_vert_f32: *const fn (*const resize.ResizeVertArgs) callconv(.c) void,
+    png_filter: *const fn (*const png.FilterArgs) callconv(.c) void,
 };
 
 /// This compilation's table.
@@ -40,6 +42,7 @@ pub fn table(comptime name: [:0]const u8) Kernels {
         .resize_vert_u8 = &resize.ResizeVert(u8).run,
         .resize_vert_u16 = &resize.ResizeVert(u16).run,
         .resize_vert_f32 = &resize.ResizeVert(f32).run,
+        .png_filter = &png.filterRowC,
     };
 }
 

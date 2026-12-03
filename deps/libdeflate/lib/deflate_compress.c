@@ -535,6 +535,13 @@ struct libdeflate_compressor {
 	size_t max_passthrough_size;
 
 	/*
+	 * napi-zig-image: when nonzero, the lazy compressors insert only the
+	 * last 'sparse_keep' positions of a match of at least nice_match_length
+	 * into the hash chains (libdeflate_nzi_set_sparse_insertion()).
+	 */
+	u32 sparse_keep;
+
+	/*
 	 * The maximum search depth: consider at most this many potential
 	 * matches at each position
 	 */
@@ -2895,7 +2902,18 @@ have_cur_match:
 			if (cur_len >= nice_len) {
 				deflate_choose_match(c, cur_len, cur_offset,
 						     true, &seq);
-				hc_matchfinder_skip_bytes(&c->p.g.hc_mf,
+				if (c->sparse_keep)
+					hc_matchfinder_skip_bytes_sparse(
+							&c->p.g.hc_mf,
+							&in_cur_base,
+							in_next,
+							in_end,
+							cur_len - 1,
+							c->sparse_keep,
+							next_hashes,
+							LAZY_MULTI_HOP);
+				else
+					hc_matchfinder_skip_bytes(&c->p.g.hc_mf,
 							  &in_cur_base,
 							  in_next,
 							  in_end,
@@ -4227,6 +4245,7 @@ libdeflate_alloc_compressor_ex(int compression_level,
 		       options->free_func : libdeflate_default_free_func;
 
 	c->compression_level = compression_level;
+	c->sparse_keep = 0;
 
 	/*
 	 * The higher the compression level, the more we should bother trying to
@@ -4394,6 +4413,14 @@ libdeflate_deflate_compress(struct libdeflate_compressor *c,
 
 	/* Return the compressed size in bytes. */
 	return os.next - (u8 *)out;
+}
+
+/* napi-zig-image: see sparse_keep. 0 restores libdeflate's behaviour. */
+LIBDEFLATEAPI void
+libdeflate_nzi_set_sparse_insertion(struct libdeflate_compressor *c,
+				    unsigned keep)
+{
+	c->sparse_keep = keep;
 }
 
 LIBDEFLATEAPI void

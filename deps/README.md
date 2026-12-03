@@ -22,7 +22,13 @@ upstream license file.
 ## What was taken
 
 - **libdeflate**: `libdeflate.h`, `common_defs.h`, `lib/` (with the x86 and
-  ARM CPU-feature code; the library picks its SIMD paths at run time).
+  ARM CPU-feature code; the library picks its SIMD paths at run time). One
+  local addition, marked `napi-zig-image`, off by default:
+  `libdeflate_nzi_set_sparse_insertion()`, with which the lazy compressors
+  index only the last positions of a long match (`hc_matchfinder.h`,
+  `deflate_compress.c`). The PNG encoder turns it on: a mostly transparent
+  image compresses 2-3x faster, to about the same size. oxipng leaves it
+  off, so its output stays libdeflate's (and upstream's).
 - **mozjpeg**: the `libjpeg` library sources and headers of the top-level
   directory (not the tools, TurboJPEG, the Java bindings or `jcarith.c`, as
   arithmetic *encoding* is off), and from `simd/`: `nasm/` and `x86_64/`

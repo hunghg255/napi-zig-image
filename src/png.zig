@@ -10,6 +10,7 @@
 const std = @import("std");
 const image = @import("image.zig");
 const codecs = @import("codecs.zig");
+const simd = @import("simd.zig");
 const Image = image.Image;
 const ColorType = image.ColorType;
 const deflate = codecs.deflate;
@@ -523,10 +524,14 @@ pub fn encode(img: Image, compression: Compression, filter: Filter, msg: *codecs
         scratch_buf = try image.allocator.alloc(u8, stride * 5);
         for (0..5) |k| scratch[k] = scratch_buf[k * stride ..][0..stride];
     }
+    // The row above the first one.
+    const zeros = try image.allocator.alloc(u8, stride);
+    defer image.allocator.free(zeros);
+    @memset(zeros, 0);
 
     for (0..img.height) |y| {
         const row = src[y * stride ..][0..stride];
-        const prev: ?[]const u8 = if (y > 0) src[(y - 1) * stride ..][0..stride] else null;
+        const prev = if (y > 0) src[(y - 1) * stride ..][0..stride] else zeros;
         const out = filtered[y * (stride + 1) ..][0 .. stride + 1];
         switch (filter) {
             .adaptive => {
@@ -535,7 +540,7 @@ pub fn encode(img: Image, compression: Compression, filter: Filter, msg: *codecs
                 var best: usize = 0;
                 var best_sum: u64 = std.math.maxInt(u64);
                 for (0..5) |k| {
-                    applyFilter(@intCast(k), scratch[k], row, prev, bpp);
+                    filterRow(@intCast(k), scratch[k], row, prev, bpp);
                     const s = sumAbs(scratch[k]);
                     if (s < best_sum) {
                         best_sum = s;
@@ -548,13 +553,18 @@ pub fn encode(img: Image, compression: Compression, filter: Filter, msg: *codecs
             else => {
                 const k: u8 = @intFromEnum(filter);
                 out[0] = k;
-                applyFilter(k, out[1..], row, prev, bpp);
+                filterRow(k, out[1..], row, prev, bpp);
             },
         }
     }
 
     const comp = deflate.libdeflate_alloc_compressor(level(compression)) orelse return error.OutOfMemory;
     defer deflate.libdeflate_free_compressor(comp);
+    // Inside a long match (transparent or flat areas), index only the
+    // last 48 positions: 2-3x faster on such images, about the same size
+    // (the output is this port's own anyway; oxipng keeps libdeflate's
+    // exact behaviour).
+    deflate.libdeflate_nzi_set_sparse_insertion(comp, 48);
     const bound = deflate.libdeflate_zlib_compress_bound(comp, filtered_len);
 
     // signature + IHDR (25) + IDAT header/crc (12) + IEND (12)
@@ -613,45 +623,82 @@ fn sumAbs(row: []const u8) u64 {
     return sum;
 }
 
-fn applyFilter(kind: u8, out: []u8, row: []const u8, prev: ?[]const u8, bpp: usize) void {
-    switch (kind) {
+/// The arguments of the dispatched row filter (`simd.Kernels.png_filter`).
+pub const FilterArgs = extern struct {
+    kind: u32,
+    out: [*]u8,
+    row: [*]const u8,
+    /// The previous row (zeros for the first one).
+    prev: [*]const u8,
+    len: usize,
+    bpp: usize,
+};
+
+/// PNG filter `kind` (0-4) of `row` into `out`; `prev` is the previous
+/// row, zeros for the first. Shared with oxipng.
+pub fn filterRow(kind: u8, out: []u8, row: []const u8, prev: []const u8, bpp: usize) void {
+    const args: FilterArgs = .{ .kind = kind, .out = out.ptr, .row = row.ptr, .prev = prev.ptr, .len = row.len, .bpp = bpp };
+    simd.get().png_filter(&args);
+}
+
+/// The row filter (`simd.Kernels.png_filter`): every byte depends only on
+/// the unfiltered rows, so all five filters are computed a vector at a
+/// time.
+pub fn filterRowC(args: *const FilterArgs) callconv(.c) void {
+    const n = args.len;
+    const bpp = @min(args.bpp, n);
+    const out = args.out[0..n];
+    const row = args.row[0..n];
+    const prev = args.prev[0..n];
+    const L = simd.vector_bytes;
+    const V = @Vector(L, u8);
+    const W = @Vector(L, i16);
+    switch (args.kind) {
         0 => @memcpy(out, row),
         1 => {
             @memcpy(out[0..bpp], row[0..bpp]);
             var i: usize = bpp;
-            const V = @Vector(16, u8);
-            while (i + 16 <= row.len) : (i += 16) {
-                const a: V = row[i..][0..16].*;
-                const b: V = row[i - bpp ..][0..16].*;
-                out[i..][0..16].* = a -% b;
+            while (i + L <= n) : (i += L) {
+                const a: V = row[i..][0..L].*;
+                const b: V = row[i - bpp ..][0..L].*;
+                out[i..][0..L].* = a -% b;
             }
-            while (i < row.len) : (i += 1) out[i] = row[i] -% row[i - bpp];
+            while (i < n) : (i += 1) out[i] = row[i] -% row[i - bpp];
         },
         2 => {
-            const p = prev orelse return @memcpy(out, row);
-            const V = @Vector(32, u8);
             var i: usize = 0;
-            while (i + 32 <= row.len) : (i += 32) {
-                const a: V = row[i..][0..32].*;
-                const b: V = p[i..][0..32].*;
-                out[i..][0..32].* = a -% b;
+            while (i + L <= n) : (i += L) {
+                const a: V = row[i..][0..L].*;
+                const b: V = prev[i..][0..L].*;
+                out[i..][0..L].* = a -% b;
             }
-            while (i < row.len) : (i += 1) out[i] = row[i] -% p[i];
+            while (i < n) : (i += 1) out[i] = row[i] -% prev[i];
         },
         3 => {
-            for (0..row.len) |i| {
-                const left: u16 = if (i >= bpp) row[i - bpp] else 0;
-                const up: u16 = if (prev) |p| p[i] else 0;
-                out[i] = row[i] -% @as(u8, @intCast((left + up) >> 1));
+            for (0..bpp) |i| out[i] = row[i] -% (prev[i] >> 1);
+            var i: usize = bpp;
+            while (i + L <= n) : (i += L) {
+                const left: W = @as(V, row[i - bpp ..][0..L].*);
+                const up: W = @as(V, prev[i..][0..L].*);
+                const avg: V = @intCast((left + up) >> @splat(1));
+                out[i..][0..L].* = @as(V, row[i..][0..L].*) -% avg;
             }
+            while (i < n) : (i += 1) out[i] = row[i] -% @as(u8, @intCast((@as(u16, row[i - bpp]) + prev[i]) >> 1));
         },
         4 => {
-            for (0..row.len) |i| {
-                const left: u8 = if (i >= bpp) row[i - bpp] else 0;
-                const up: u8 = if (prev) |p| p[i] else 0;
-                const ul: u8 = if (i >= bpp) (if (prev) |p| p[i - bpp] else 0) else 0;
-                out[i] = row[i] -% paeth(left, up, ul);
+            for (0..bpp) |i| out[i] = row[i] -% prev[i];
+            var i: usize = bpp;
+            while (i + L <= n) : (i += L) {
+                const a: W = @as(V, row[i - bpp ..][0..L].*);
+                const b: W = @as(V, prev[i..][0..L].*);
+                const c: W = @as(V, prev[i - bpp ..][0..L].*);
+                const pa = @abs(b - c);
+                const pb = @abs(a - c);
+                const pc = @abs(a + b - c - c);
+                const pred: W = @select(i16, (pa <= pb) & (pa <= pc), a, @select(i16, pb <= pc, b, c));
+                out[i..][0..L].* = @as(V, row[i..][0..L].*) -% @as(V, @intCast(pred));
             }
+            while (i < n) : (i += 1) out[i] = row[i] -% paeth(row[i - bpp], prev[i], prev[i - bpp]);
         },
         else => unreachable,
     }
@@ -674,4 +721,36 @@ test "png round trip, all filters, 8 and 16 bit" {
             try std.testing.expectEqualSlices(u8, img.data, dec.data);
         }
     }
+}
+
+test "row filters match the scalar definitions at every level" {
+    var buf: [3]*const simd.Kernels = undefined;
+    const tables = simd.available(&buf);
+    var prng: std.Random.DefaultPrng = .init(7);
+    const rnd = prng.random();
+    var row: [301]u8 = undefined;
+    var prev: [301]u8 = undefined;
+    var out: [301]u8 = undefined;
+    var expect: [301]u8 = undefined;
+    for ([_]usize{ 1, 2, 3, 4, 6, 8 }) |bpp| for ([_]usize{ 0, 1, 5, 17, 64, 100, 301 }) |n| for (0..5) |kind| {
+        rnd.bytes(&row);
+        rnd.bytes(&prev);
+        for (0..n) |i| {
+            const a: u8 = if (i >= bpp) row[i - bpp] else 0;
+            const c: u8 = if (i >= bpp) prev[i - bpp] else 0;
+            expect[i] = row[i] -% switch (kind) {
+                0 => 0,
+                1 => a,
+                2 => prev[i],
+                3 => @as(u8, @intCast((@as(u16, a) + prev[i]) >> 1)),
+                else => paeth(a, prev[i], c),
+            };
+        }
+        for (tables) |t| {
+            @memset(&out, 0xAA);
+            const args: FilterArgs = .{ .kind = @intCast(kind), .out = &out, .row = &row, .prev = &prev, .len = n, .bpp = bpp };
+            t.png_filter(&args);
+            try std.testing.expectEqualSlices(u8, expect[0..n], out[0..n]);
+        }
+    };
 }

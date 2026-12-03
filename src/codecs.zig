@@ -277,6 +277,8 @@ pub const deflate = struct {
     pub extern fn libdeflate_zlib_compress(c: *Compressor, in: [*]const u8, in_len: usize, out: [*]u8, out_len: usize) usize;
     pub extern fn libdeflate_zlib_compress_bound(c: *Compressor, in_len: usize) usize;
     pub extern fn libdeflate_free_compressor(c: *Compressor) void;
+    /// A local addition (see `deps/README.md`).
+    pub extern fn libdeflate_nzi_set_sparse_insertion(c: *Compressor, keep: c_uint) void;
     pub extern fn libdeflate_alloc_decompressor() ?*Decompressor;
     pub extern fn libdeflate_zlib_decompress(d: *Decompressor, in: [*]const u8, in_len: usize, out: [*]u8, out_len: usize, actual_out: ?*usize) Result;
     pub extern fn libdeflate_free_decompressor(d: *Decompressor) void;

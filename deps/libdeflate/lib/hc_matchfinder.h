@@ -566,4 +566,41 @@ hc_matchfinder_skip_bytes(struct hc_matchfinder * const mf,
 	next_hashes[1] = hash4;
 }
 
+/*
+ * napi-zig-image: like hc_matchfinder_skip_bytes(), but inserts only the last
+ * 'keep' of the 'count' positions into the hash chains. For the inside of a
+ * long match (a run of transparent pixels, say), where inserting every
+ * position costs more than the extra matches are worth.
+ */
+static forceinline void
+hc_matchfinder_skip_bytes_sparse(struct hc_matchfinder * const mf,
+				 const u8 ** const in_base_p,
+				 const u8 *in_next,
+				 const u8 * const in_end,
+				 const u32 count,
+				 const u32 keep,
+				 u32 * const next_hashes,
+				 const bool multi_hop)
+{
+	u32 cur_pos;
+	u32 next_hashseq;
+
+	if (count <= keep || unlikely(count + 5 > in_end - in_next)) {
+		hc_matchfinder_skip_bytes(mf, in_base_p, in_next, in_end,
+					  count, next_hashes, multi_hop);
+		return;
+	}
+	in_next += count - keep;
+	cur_pos = in_next - *in_base_p;
+	if (cur_pos >= MATCHFINDER_WINDOW_SIZE) {
+		hc_matchfinder_slide_window(mf, multi_hop);
+		*in_base_p += MATCHFINDER_WINDOW_SIZE;
+	}
+	next_hashseq = get_unaligned_le32(in_next);
+	next_hashes[0] = lz_hash(next_hashseq & 0xFFFFFF, HC_MATCHFINDER_HASH3_ORDER);
+	next_hashes[1] = lz_hash(next_hashseq, HC_MATCHFINDER_HASH4_ORDER);
+	hc_matchfinder_skip_bytes(mf, in_base_p, in_next, in_end, keep,
+				  next_hashes, multi_hop);
+}
+
 #endif /* LIB_HC_MATCHFINDER_H */

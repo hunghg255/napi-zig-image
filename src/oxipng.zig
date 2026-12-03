@@ -19,6 +19,7 @@
 
 const std = @import("std");
 const codecs = @import("codecs.zig");
+const png_codec = @import("png.zig");
 const deflate = codecs.deflate;
 const Allocator = std.mem.Allocator;
 const gpa = codecs.malloc_allocator;
@@ -343,61 +344,7 @@ inline fn paethPredictor(a: u8, b: u8, c: u8) u8 {
 /// Filters one line into `out` (filter byte + `data.len` bytes).
 fn filterLine(f: u8, bpp: usize, data: []const u8, prev: []const u8, out: []u8) void {
     out[0] = f;
-    const o = out[1..][0..data.len];
-    const n = data.len;
-    const V = @Vector(16, u8);
-    const W = @Vector(16, i16);
-    switch (f) {
-        0 => @memcpy(o, data),
-        1 => {
-            @memcpy(o[0..@min(bpp, n)], data[0..@min(bpp, n)]);
-            var i: usize = bpp;
-            while (i + 16 <= n) : (i += 16) {
-                const a: V = data[i..][0..16].*;
-                const b: V = data[i - bpp ..][0..16].*;
-                o[i..][0..16].* = a -% b;
-            }
-            while (i < n) : (i += 1) o[i] = data[i] -% data[i - bpp];
-        },
-        2 => {
-            var i: usize = 0;
-            while (i + 16 <= n) : (i += 16) {
-                const a: V = data[i..][0..16].*;
-                const b: V = prev[i..][0..16].*;
-                o[i..][0..16].* = a -% b;
-            }
-            while (i < n) : (i += 1) o[i] = data[i] -% prev[i];
-        },
-        3 => {
-            const m = @min(bpp, n);
-            for (0..m) |i| o[i] = data[i] -% (prev[i] >> 1);
-            var i: usize = bpp;
-            while (i + 16 <= n) : (i += 16) {
-                const left: W = @as(V, data[i - bpp ..][0..16].*);
-                const up: W = @as(V, prev[i..][0..16].*);
-                const avg: V = @intCast((left + up) >> @splat(1));
-                o[i..][0..16].* = @as(V, data[i..][0..16].*) -% avg;
-            }
-            while (i < n) : (i += 1) o[i] = data[i] -% @as(u8, @intCast((@as(u16, data[i - bpp]) + prev[i]) >> 1));
-        },
-        4 => {
-            const m = @min(bpp, n);
-            for (0..m) |i| o[i] = data[i] -% prev[i];
-            var i: usize = bpp;
-            while (i + 16 <= n) : (i += 16) {
-                const a: W = @as(V, data[i - bpp ..][0..16].*);
-                const b: W = @as(V, prev[i..][0..16].*);
-                const c: W = @as(V, prev[i - bpp ..][0..16].*);
-                const pa = @abs(b - c);
-                const pb = @abs(a - c);
-                const pc = @abs(a + b - c - c);
-                const pred: W = @select(i16, (pa <= pb) & (pa <= pc), a, @select(i16, pb <= pc, b, c));
-                o[i..][0..16].* = @as(V, data[i..][0..16].*) -% @as(V, @intCast(pred));
-            }
-            while (i < n) : (i += 1) o[i] = data[i] -% paethPredictor(data[i - bpp], prev[i], prev[i - bpp]);
-        },
-        else => unreachable,
-    }
+    png_codec.filterRow(f, out[1..][0..data.len], data, prev[0..data.len], bpp);
 }
 
 /// Undoes filter `f` of one line into `out`.
