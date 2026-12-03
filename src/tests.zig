@@ -11,6 +11,7 @@ test {
     _ = ops;
     _ = resize;
     _ = @import("pipeline.zig");
+    _ = @import("avif.zig");
 }
 
 // Runs every pixel operation on every color type: instantiates all the
