@@ -172,8 +172,11 @@ fn xgetbv() u32 {
 /// `pmaddwd`: lane `i` is `a[2i] * b[2i] + a[2i + 1] * b[2i + 1]`, in i32.
 pub inline fn madd(comptime n: usize, a: @Vector(2 * n, i16), b: @Vector(2 * n, i16)) @Vector(n, i32) {
     // (The LLVM intrinsics need the LLVM backend: Zig's own x86-64 backend
-    // compiles debug builds.)
-    if (comptime is_x86_64 and builtin.zig_backend == .stage2_llvm) {
+    // compiles debug builds. Not on Windows: Zig 0.17.1 lowers the vector
+    // arguments of these extern declarations with the Win64 C ABI and
+    // writes bitcode LLVM rejects, "Invalid type". LLVM matches the generic
+    // form to `pmaddwd` there too.)
+    if (comptime is_x86_64 and builtin.zig_backend == .stage2_llvm and builtin.os.tag != .windows) {
         if (comptime hasX86(.avx512bw) and n % 16 == 0) return maddChunks(n, 16, a, b);
         if (comptime hasX86(.avx2) and n % 8 == 0) return maddChunks(n, 8, a, b);
         if (comptime n % 4 == 0) return maddChunks(n, 4, a, b);
