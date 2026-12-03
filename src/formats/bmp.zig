@@ -392,7 +392,17 @@ pub const Decoder = struct {
         const pad: usize = if (format == .rgb24) (4 - (width * 3) % 4) % 4 else 0;
         self.r.seek(self.data_offset);
         var it = self.rows(buf);
+        const row_in = width * @as(usize, if (format == .rgb24) 3 else 4) + pad;
         while (it.next()) |row| {
+            // A whole row in the input: one bounds check, then a plain
+            // swizzle. (Otherwise pixel by pixel, to fail where image-rs does.)
+            if (self.r.remaining().len >= row_in) {
+                const src = self.r.bytes(row_in) catch unreachable;
+                switch (format) {
+                    inline else => |f| if (ch == 4) swizzleRow(f, 4, row, src) else swizzleRow(f, 3, row, src),
+                }
+                continue;
+            }
             var i: usize = 0;
             while (i < row.len) : (i += ch) {
                 if (format == .format888) try self.r.skip(1);
@@ -406,6 +416,21 @@ pub const Decoder = struct {
                 } else if (ch == 4) row[i + 3] = 0xff;
             }
             try self.r.skip(pad);
+        }
+    }
+
+    /// One row of `readFullBytes`: BGR(x/A) in, RGB(A) out.
+    inline fn swizzleRow(comptime format: FullBytes, comptime ch: usize, row: []u8, src: []const u8) void {
+        const in_px = if (format == .rgb24) 3 else 4;
+        // (format888 skips the first byte of each pixel, the others the last.)
+        const off = if (format == .format888) 1 else 0;
+        for (0..row.len / ch) |x| {
+            const p = src[x * in_px ..][0..in_px];
+            const o = row[x * ch ..][0..ch];
+            o[0] = p[off + 2];
+            o[1] = p[off + 1];
+            o[2] = p[off];
+            if (ch == 4) o[3] = if (format == .rgba32) p[3] else 0xff;
         }
     }
 
@@ -511,7 +536,16 @@ fn corruptRle(msg: *Message) error{DecodeFailed} {
 
 pub fn decode(data: []const u8, msg: *Message) util.DecodeError!Image {
     var d = try Decoder.init(data, msg, false);
-    var img = try util.newImageZeroed(@intCast(d.width), @intCast(d.height), d.colorType(), msg);
+    // (The direct-colour readers write every byte of every row; the
+    // others can leave pixels out.)
+    const full = switch (d.image_type) {
+        .rgb16, .rgb24, .rgb32, .rgba32, .bitfields16, .bitfields32 => true,
+        .palette, .rle8, .rle4 => false,
+    };
+    var img = if (full)
+        try util.newImage(@intCast(d.width), @intCast(d.height), d.colorType(), msg)
+    else
+        try util.newImageZeroed(@intCast(d.width), @intCast(d.height), d.colorType(), msg);
     errdefer img.deinit();
     try d.readImageData(img.data);
     return img;
