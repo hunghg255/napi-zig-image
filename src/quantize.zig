@@ -15,6 +15,7 @@
 
 const std = @import("std");
 const lab = @import("lab.zig");
+const simd = @import("simd.zig");
 const OkLab = lab.OkLab;
 const Allocator = std.mem.Allocator;
 
@@ -1431,8 +1432,55 @@ fn mergeDown(arena: Allocator, input: *const PassInput, out: Pass, cfg: Config) 
     return finishPass(arena, input, palette, cfg.dither);
 }
 
-/// upstream `quantize_rgba`. The output is `gpa`-owned.
+/// The arguments and results of the dispatched quantizer
+/// (`simd.Kernels.quantize`); the output is malloc'd.
+pub const QuantizeArgs = extern struct {
+    px: [*]const Rgba,
+    width: usize,
+    height: usize,
+    max_colors: u16,
+    min_quality: u8,
+    kmeans_iters: u8,
+    dither: bool,
+    posterization: u8,
+    merge_down: bool,
+    ok: bool = false,
+    quality: u8 = 0,
+    palette: [*]Rgba = undefined,
+    palette_len: usize = 0,
+    indices: [*]u8 = undefined,
+};
+
+/// The quantizer (`simd.Kernels.quantize`): all of it is compiled per CPU
+/// level, as its searches and sums are spread over the whole pass.
+pub fn quantizeC(a: *QuantizeArgs) callconv(.c) void {
+    const cfg: Config = .{ .max_colors = a.max_colors, .min_quality = a.min_quality, .kmeans_iters = a.kmeans_iters, .dither = a.dither, .posterization = a.posterization, .merge_down = a.merge_down };
+    const out = quantizeImpl(malloc, a.px[0 .. a.width * a.height], a.width, a.height, cfg) catch return;
+    a.ok = true;
+    a.quality = out.quality;
+    a.palette = out.palette.ptr;
+    a.palette_len = out.palette.len;
+    a.indices = out.indices.ptr;
+}
+
+const malloc = @import("codecs.zig").malloc_allocator;
+
+/// upstream `quantize_rgba`. The output is `gpa`-owned. With the malloc
+/// allocator (the addon's), the kernels of the CPU's level run it.
 pub fn quantize(gpa: Allocator, px: []const Rgba, width: usize, height: usize, cfg: Config) Allocator.Error!Output {
+    if (gpa.vtable != malloc.vtable) return quantizeImpl(gpa, px, width, height, cfg);
+    return quantizeWith(simd.get(), px, width, height, cfg);
+}
+
+fn quantizeWith(k: *const simd.Kernels, px: []const Rgba, width: usize, height: usize, cfg: Config) Allocator.Error!Output {
+    std.debug.assert(px.len == width * height);
+    var a: QuantizeArgs = .{ .px = px.ptr, .width = width, .height = height, .max_colors = cfg.max_colors, .min_quality = cfg.min_quality, .kmeans_iters = cfg.kmeans_iters, .dither = cfg.dither, .posterization = cfg.posterization, .merge_down = cfg.merge_down };
+    k.quantize(&a);
+    if (!a.ok) return error.OutOfMemory;
+    return .{ .palette = a.palette[0..a.palette_len], .indices = a.indices[0..px.len], .quality = a.quality };
+}
+
+fn quantizeImpl(gpa: Allocator, px: []const Rgba, width: usize, height: usize, cfg: Config) Allocator.Error!Output {
     var arena_state = std.heap.ArenaAllocator.init(gpa);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -1662,6 +1710,25 @@ test "quantize: kernels match the scalar scan" {
                 }
             }
             try testing.expectEqual(best, soa.nearest(q, qa, skip, guard));
+        }
+    }
+}
+
+test "quantize: every CPU level gives the same output" {
+    const px = try testPixels(malloc, 131, 77, true);
+    defer malloc.free(px);
+    var buf: [3]*const simd.Kernels = undefined;
+    const tables = simd.available(&buf);
+    for ([_]bool{ true, false }) |dither| {
+        const cfg: Config = .{ .max_colors = 40, .dither = dither, .min_quality = 0 };
+        var ref = try quantizeImpl(malloc, px, 131, 77, cfg);
+        defer ref.deinit(malloc);
+        for (tables) |t| {
+            var out = try quantizeWith(t, px, 131, 77, cfg);
+            defer out.deinit(malloc);
+            try testing.expectEqual(ref.quality, out.quality);
+            try testing.expectEqualSlices(Rgba, ref.palette, out.palette);
+            try testing.expectEqualSlices(u8, ref.indices, out.indices);
         }
     }
 }
