@@ -188,3 +188,81 @@ int nzi_jpeg_encode(const unsigned char *pixels, unsigned width, unsigned height
   *out_len = buf_len;
   return 0;
 }
+
+// Lossless transcoding (jpegtran): the DCT coefficients are copied into a
+// new file written with mozjpeg's defaults (optimized Huffman tables,
+// progressive scans), optionally with its scan optimization. No markers
+// are copied, so metadata is dropped. The output is malloc'd.
+int nzi_jpeg_transcode(const unsigned char *data, size_t len, int optimize_scans, unsigned char **out,
+                       size_t *out_len, char *msg, size_t msg_len) {
+  struct jpeg_decompress_struct src;
+  struct jpeg_compress_struct dst;
+  struct nzi_err err;
+  unsigned char *volatile buf = NULL;
+  unsigned long buf_len = 0;
+  volatile int have_dst = 0;
+  src.err = &err.pub;
+  dst.err = &err.pub;
+  init_err(&err, msg, msg_len);
+  if (setjmp(err.jump)) {
+    if (have_dst) jpeg_destroy_compress(&dst);
+    jpeg_destroy_decompress(&src);
+    free(buf);
+    return -1;
+  }
+  jpeg_create_decompress(&src);
+  jpeg_create_compress(&dst);
+  have_dst = 1;
+  jpeg_mem_src(&src, data, (unsigned long)len);
+  jpeg_read_header(&src, TRUE);
+  jvirt_barray_ptr *coefs = jpeg_read_coefficients(&src);
+  jpeg_copy_critical_parameters(&src, &dst);
+  if (optimize_scans) jpeg_c_set_bool_param(&dst, JBOOLEAN_OPTIMIZE_SCANS, TRUE);
+  jpeg_c_set_int_param(&dst, JINT_DC_SCAN_OPT_MODE, 0);
+  jpeg_mem_dest(&dst, (unsigned char **)&buf, &buf_len);
+  jpeg_write_coefficients(&dst, coefs);
+  jpeg_finish_compress(&dst);
+  jpeg_finish_decompress(&src);
+  jpeg_destroy_compress(&dst);
+  jpeg_destroy_decompress(&src);
+  *out = buf;
+  *out_len = buf_len;
+  return 0;
+}
+
+// Encodes 8-bit gray or RGB pixels with mozjpeg's default "max
+// compression" profile (trellis quantization, progressive scans with scan
+// optimization). The output is malloc'd.
+int nzi_jpeg_encode_max(const unsigned char *pixels, unsigned width, unsigned height, int channels, int quality,
+                        unsigned char **out, size_t *out_len, char *msg, size_t msg_len) {
+  struct jpeg_compress_struct cinfo;
+  struct nzi_err err;
+  unsigned char *volatile buf = NULL;
+  unsigned long buf_len = 0;
+  cinfo.err = &err.pub;
+  init_err(&err, msg, msg_len);
+  if (setjmp(err.jump)) {
+    jpeg_destroy_compress(&cinfo);
+    free(buf);
+    return -1;
+  }
+  jpeg_create_compress(&cinfo);
+  jpeg_mem_dest(&cinfo, (unsigned char **)&buf, &buf_len);
+  cinfo.image_width = width;
+  cinfo.image_height = height;
+  cinfo.input_components = channels;
+  cinfo.in_color_space = channels == 1 ? JCS_GRAYSCALE : JCS_RGB;
+  jpeg_set_defaults(&cinfo);
+  jpeg_set_quality(&cinfo, quality, TRUE);
+  jpeg_start_compress(&cinfo, TRUE);
+  size_t stride = (size_t)width * channels;
+  while (cinfo.next_scanline < cinfo.image_height) {
+    JSAMPROW rows[1] = {(JSAMPROW)(pixels + stride * cinfo.next_scanline)};
+    jpeg_write_scanlines(&cinfo, rows, 1);
+  }
+  jpeg_finish_compress(&cinfo);
+  jpeg_destroy_compress(&cinfo);
+  *out = buf;
+  *out_len = buf_len;
+  return 0;
+}

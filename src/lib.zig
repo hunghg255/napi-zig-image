@@ -13,6 +13,7 @@ const pipeline = @import("pipeline.zig");
 const resize_mod = @import("resize.zig");
 const ops = @import("ops.zig");
 const oxipng = @import("oxipng.zig");
+const optimize = @import("optimize.zig");
 
 const Allocator = std.mem.Allocator;
 const Failure = pipeline.Failure;
@@ -645,16 +646,33 @@ pub fn lossless_compress_png_sync(env: napi.Env, input: napi.TypedArray(u8), opt
     return losslessRun(input.data, try losslessOptions(env, options));
 }
 
-pub fn compress_jpeg(input: napi.Value, options: ?napi.Value, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-    _ = input;
-    _ = options;
-    return spawnFailure(pipeline.unsupported("compressJpeg"), signal);
+pub const JpegCompressOptions = struct {
+    quality: ?u32 = null,
+    optimize_scans: ?bool = null,
+};
+
+fn jpegCompressOptions(options: ?JpegCompressOptions) optimize.JpegOptions {
+    const o = options orelse JpegCompressOptions{};
+    return .{ .quality = o.quality orelse 100, .optimize_scans = o.optimize_scans orelse true };
 }
 
-pub fn compress_jpeg_sync(env: napi.Env, input: napi.Value, options: ?napi.Value) napi.Error!EncodeResult {
-    _ = input;
-    _ = options;
-    return notImplemented(env, "compressJpegSync");
+fn compressJpegRun(input: []const u8, opts: optimize.JpegOptions) EncodeResult {
+    var failure: Failure = .{};
+    const out = optimize.compressJpeg(input, opts, &failure) catch return .fail(failure);
+    return .{ .data = out };
+}
+
+fn compressJpegWork(job: InputJob, opts: optimize.JpegOptions) EncodeResult {
+    return compressJpegRun(job.data, opts);
+}
+
+pub fn compress_jpeg(input: napi.TypedArray(u8), options: ?JpegCompressOptions, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
+    const job = InputJob.init(input.data) orelse return spawnFailure(Failure.outOfMemory(), signal);
+    return napi.Async(EncodeResult).spawn(compressJpegWork, .{ job, jpegCompressOptions(options) }).cancelOn(signal);
+}
+
+pub fn compress_jpeg_sync(input: napi.TypedArray(u8), options: ?JpegCompressOptions) EncodeResult {
+    return compressJpegRun(input.data, jpegCompressOptions(options));
 }
 
 pub fn png_quantize(input: napi.Value, options: ?napi.Value, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {

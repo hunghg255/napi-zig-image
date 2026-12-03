@@ -130,6 +130,8 @@ const JpegImage = extern struct { pixels: ?[*]u8, width: c_uint, height: c_uint,
 
 extern fn nzi_jpeg_info(data: [*]const u8, len: usize, info: *JpegInfo, msg: [*]u8, msg_len: usize) c_int;
 extern fn nzi_jpeg_decode(data: [*]const u8, len: usize, out: *JpegImage, msg: [*]u8, msg_len: usize) c_int;
+extern fn nzi_jpeg_transcode(data: [*]const u8, len: usize, optimize_scans: c_int, out: *?[*]u8, out_len: *usize, msg: [*]u8, msg_len: usize) c_int;
+extern fn nzi_jpeg_encode_max(pixels: [*]const u8, width: c_uint, height: c_uint, channels: c_int, quality: c_int, out: *?[*]u8, out_len: *usize, msg: [*]u8, msg_len: usize) c_int;
 extern fn nzi_jpeg_encode(pixels: [*]const u8, width: c_uint, height: c_uint, channels: c_int, quality: c_int, progressive: c_int, out: *?[*]u8, out_len: *usize, msg: [*]u8, msg_len: usize) c_int;
 
 /// A codec's error message, kept for the JS error.
@@ -190,6 +192,37 @@ pub fn jpegEncode(img: Image, quality: u8, msg: *Message) error{ EncodeFailed, O
         return error.EncodeFailed;
     }
     if (nzi_jpeg_encode(img.data.ptr, img.width, img.height, img.color.channels(), quality, 0, &out, &len, &msg.buf, msg.buf.len) != 0) {
+        msg.fromC();
+        return error.EncodeFailed;
+    }
+    return out.?[0..len];
+}
+
+/// Lossless jpegtran-style rewrite of a JPEG with mozjpeg's defaults
+/// (metadata dropped). The result is malloc'd.
+pub fn jpegTranscode(data: []const u8, optimize_scans: bool, msg: *Message) error{EncodeFailed}![]u8 {
+    var out: ?[*]u8 = null;
+    var len: usize = 0;
+    msg.buf[0] = 0;
+    if (nzi_jpeg_transcode(data.ptr, data.len, @intFromBool(optimize_scans), &out, &len, &msg.buf, msg.buf.len) != 0) {
+        msg.fromC();
+        return error.EncodeFailed;
+    }
+    return out.?[0..len];
+}
+
+/// Encodes 8-bit gray or RGB pixels with mozjpeg's slow, smallest
+/// profile. The result is malloc'd.
+pub fn jpegEncodeMax(img: Image, quality: u8, msg: *Message) error{EncodeFailed}![]u8 {
+    std.debug.assert(img.color == .L8 or img.color == .Rgb8);
+    var out: ?[*]u8 = null;
+    var len: usize = 0;
+    msg.buf[0] = 0;
+    if (img.width == 0 or img.height == 0 or img.width > 65500 or img.height > 65500) {
+        msg.set("Image dimensions ({d}x{d}) are too large or zero for JPEG", .{ img.width, img.height });
+        return error.EncodeFailed;
+    }
+    if (nzi_jpeg_encode_max(img.data.ptr, img.width, img.height, img.color.channels(), quality, &out, &len, &msg.buf, msg.buf.len) != 0) {
         msg.fromC();
         return error.EncodeFailed;
     }

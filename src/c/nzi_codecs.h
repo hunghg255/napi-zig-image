@@ -17,6 +17,10 @@ int nzi_jpeg_info(const unsigned char *data, size_t len, struct nzi_jpeg_info *i
 int nzi_jpeg_decode(const unsigned char *data, size_t len, struct nzi_jpeg_image *out, char *msg, size_t msg_len);
 int nzi_jpeg_encode(const unsigned char *pixels, unsigned width, unsigned height, int channels, int quality,
                     int progressive, unsigned char **out, size_t *out_len, char *msg, size_t msg_len);
+int nzi_jpeg_transcode(const unsigned char *data, size_t len, int optimize_scans, unsigned char **out,
+                       size_t *out_len, char *msg, size_t msg_len);
+int nzi_jpeg_encode_max(const unsigned char *pixels, unsigned width, unsigned height, int channels, int quality,
+                        unsigned char **out, size_t *out_len, char *msg, size_t msg_len);
 
 struct nzi_webp_info {
   int width, height, has_alpha, has_animation, format;
