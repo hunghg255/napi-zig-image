@@ -753,12 +753,15 @@ pub fn decode(data: []const u8, msg: *Message) util.DecodeError!Image {
 
     var scratch: std.ArrayList(u8) = .empty;
     defer scratch.deinit(util.alloc);
-    for (0..chunks_per_plane) |c| {
+    // (u64 indices: wasm32's usize is 32 bits.)
+    for (0..@as(usize, @intCast(chunks_per_plane))) |c_index| {
+        const c: u64 = c_index;
         const x = c % chunks_across;
         const y = c / chunks_across;
         const buffer_offset = y * chunk_col_stride + x * chunk_row_bytes;
-        for (0..num_planes) |p| {
-            const chunk = c + p * chunks_per_plane;
+        for (0..@as(usize, @intCast(num_planes))) |p_index| {
+            const p: u64 = p_index;
+            const chunk: usize = @intCast(c + p * chunks_per_plane);
             if (l.byte_counts[chunk] > intermediate_limit) return util.fail(msg, "Memory limit exceeded", .{});
             // `chunk_data_dimensions`.
             var data_w: u64 = l.chunk_w;

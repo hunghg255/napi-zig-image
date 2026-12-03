@@ -418,6 +418,10 @@ SVGElement* Element::element(bool layoutIfNeeded) const
 
 std::unique_ptr<Document> Document::loadFromFile(const std::string& filename)
 {
+#if defined(__wasi__)
+    // napi-zig-image: wasi's libc++ has no file streams (and nothing here loads files).
+    return nullptr;
+#else
     std::ifstream fs;
     fs.open(filename);
     if(!fs.is_open())
@@ -426,6 +430,7 @@ std::unique_ptr<Document> Document::loadFromFile(const std::string& filename)
     std::getline(fs, content, '\0');
     fs.close();
     return loadFromData(content);
+#endif
 }
 
 std::unique_ptr<Document> Document::loadFromData(const std::string& string)

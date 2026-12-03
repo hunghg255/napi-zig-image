@@ -221,10 +221,16 @@ pub const Image = struct {
 /// oxipng `IhdrData::raw_data_size`: the filtered size, filter bytes
 /// included.
 fn rawSize(width: u32, height: u32, bpp: usize, interlaced: bool) usize {
-    const w: usize = width;
-    const h: usize = height;
+    // (In u64, saturated to usize: wasm32 has a 32-bit usize.)
+    return std.math.cast(usize, rawSize64(width, height, bpp, interlaced)) orelse std.math.maxInt(usize);
+}
+
+fn rawSize64(width: u32, height: u32, bpp_: usize, interlaced: bool) u64 {
+    const bpp: u64 = bpp_;
+    const w: u64 = width;
+    const h: u64 = height;
     const bm = struct {
-        fn f(b: usize, ww: usize, hh: usize) usize {
+        fn f(b: u64, ww: u64, hh: u64) u64 {
             return (ww * b + 7) / 8 * hh;
         }
     }.f;
@@ -762,7 +768,9 @@ const Evaluator = struct {
 };
 
 fn threadCount() usize {
-    if (@import("builtin").single_threaded) return 1;
+    // (WebAssembly: one thread. A wasm thread is a new JS worker, and the
+    // pool's threads are what parallelism there is.)
+    if (@import("builtin").single_threaded or @import("builtin").cpu.arch.isWasm()) return 1;
     return @max(1, @min(std.Thread.getCpuCount() catch 1, 16));
 }
 
@@ -1693,7 +1701,7 @@ fn keep(strip: Strip, name: *const [4]u8) bool {
 
 /// The largest unfiltered image accepted (oxipng has no limit by default;
 /// it is the decoders' limit here).
-const max_raw_size: usize = 1 << 32;
+const max_raw_size: usize = if (@sizeOf(usize) > 4) 1 << 32 else std.math.maxInt(usize);
 
 fn isName(c: Chunk, comptime name: *const [4]u8) bool {
     return std.mem.eql(u8, &c.name, name);

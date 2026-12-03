@@ -22,10 +22,16 @@ pub fn addLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     const m = lib.root_module;
     m.addCMacro("PLUTOVG_BUILD_STATIC", "1");
     m.addCMacro("LUNASVG_BUILD_STATIC", "1");
+    // WebAssembly (WASI) has no system fonts, and no mmap to read them with:
+    // text is not drawn there (as upstream's wasm build, whose fontdb finds none).
+    if (target.result.os.tag == .wasi) m.addCMacro("PLUTOVG_DISABLE_FONT_FACE_CACHE_LOAD", "1");
     m.addIncludePath(b.path("deps/plutovg/include"));
     m.addIncludePath(b.path("deps/lunasvg/include"));
     m.addIncludePath(b.path("deps/lunasvg/source"));
-    m.addCSourceFiles(.{ .root = b.path("deps/plutovg/source"), .files = &plutovg_files, .flags = common ++ &[_][]const u8{"-std=gnu11"} });
+    // (WebAssembly: FreeType's rasterizer uses setjmp/longjmp, through the
+    // exception-handling proposal.)
+    const c_flags = common ++ &[_][]const u8{"-std=gnu11"};
+    m.addCSourceFiles(.{ .root = b.path("deps/plutovg/source"), .files = &plutovg_files, .flags = if (target.result.cpu.arch.isWasm()) c_flags ++ &[_][]const u8{ "-mllvm", "-wasm-enable-sjlj" } else c_flags });
     const cxx = common ++ &[_][]const u8{ "-std=c++17", "-fno-exceptions", "-fno-rtti" };
     m.addCSourceFiles(.{ .root = b.path("deps/lunasvg/source"), .files = &lunasvg_files, .flags = cxx });
     m.addCSourceFiles(.{ .root = b.path("src/c"), .files = &.{"svg.cpp"}, .flags = cxx });

@@ -273,7 +273,8 @@ inline fn floorSmall(comptime V: type, x: V) V {
 const max_shards = 8;
 
 fn shardCount(work: usize, threshold: usize) usize {
-    if (@import("builtin").single_threaded or work < threshold) return 1;
+    // (WebAssembly: one thread, as in oxipng.zig's `threadCount`.)
+    if (@import("builtin").single_threaded or @import("builtin").cpu.arch.isWasm() or work < threshold) return 1;
     const cpus = std.Thread.getCpuCount() catch 1;
     return std.math.clamp(@min(cpus, max_shards), 1, @max(work, 1));
 }
@@ -585,7 +586,7 @@ const MCBox = struct {
         var job: AxisJob = .{ .scratch = scratch, .n = items.len, .total = total };
         // The axes are independent: large boxes scan them on 4 threads.
         var threads: [4]?std.Thread = @splat(null);
-        if (items.len >= 1 << 13 and !@import("builtin").single_threaded) {
+        if (items.len >= 1 << 13 and !@import("builtin").single_threaded and !@import("builtin").cpu.arch.isWasm()) {
             for (1..4) |axis| threads[axis] = std.Thread.spawn(.{}, AxisJob.run, .{ &job, axis }) catch null;
         }
         for (0..4) |axis| if (threads[axis] == null) job.run(axis);

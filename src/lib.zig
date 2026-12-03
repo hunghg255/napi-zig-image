@@ -23,7 +23,20 @@ const gpa = codecs.malloc_allocator;
 
 comptime {
     napi.module(@This());
+    // Threaded WebAssembly: the C library's allocator (see wasm_libc.zig).
+    if (wasm_threads) _ = @import("wasm_libc.zig");
 }
+
+const wasm_threads = @import("builtin").cpu.arch.isWasm() and !@import("builtin").single_threaded;
+
+/// napi-zig's allocator: its default, but on threaded WebAssembly one that
+/// also releases the over-aligned blocks of the C libraries (wasm_libc.zig).
+pub const napi_allocator: std.mem.Allocator = if (wasm_threads)
+    @import("wasm_libc.zig").allocator
+else if (@import("builtin").cpu.arch.isWasm())
+    std.heap.wasm_allocator
+else
+    std.heap.smp_allocator;
 
 // --- enums ------------------------------------------------------------------------
 

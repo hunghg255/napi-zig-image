@@ -5,7 +5,7 @@ const svg = @import("build/svg.zig");
 const jxl = @import("build/jxl.zig");
 
 pub fn build(b: *std.Build) void {
-    const target = b.standardTargetOptions(.{});
+    const target = wasmFeatures(b, b.standardTargetOptions(.{}));
     const optimize = b.standardOptimizeOption(.{});
     // -Ddynamic-host: resolve every Node-API function in the host process
     // when the addon is loaded instead of binding them as imports (the
@@ -38,6 +38,10 @@ pub fn build(b: *std.Build) void {
         // The generated declarations type the enums as plain numbers; the
         // published `index.d.ts` is written by hand (napi-rs style enums).
         .dts = "binding.d.ts",
+        // WebAssembly: room for large images (upstream's wasm build allows
+        // 4 GiB as well).
+        .wasm_initial_memory = 64 << 20,
+        .wasm_max_memory = 4 << 30,
     });
     addon.module.linkLibrary(codecs);
     addon.module.linkLibrary(avif_lib);
@@ -59,6 +63,18 @@ pub fn build(b: *std.Build) void {
     unit.root_module.linkLibrary(jxl_lib);
     const test_step = b.step("test", "Run the Zig unit tests");
     test_step.dependOn(&b.addRunArtifact(unit).step);
+}
+
+/// WebAssembly: the exception-handling proposal (setjmp / longjmp in the C
+/// codecs) and 128-bit SIMD (libwebp, Highway / libjxl and the Zig
+/// `@Vector` kernels), on top of the target napi-zig asks for. Every engine
+/// that runs threaded wasm (shared memory) has both: Node.js 16.4+, Bun,
+/// Deno, Chrome 95+, Firefox 100+, Safari 16.4+.
+fn wasmFeatures(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.ResolvedTarget {
+    if (!target.result.cpu.arch.isWasm()) return target;
+    var query = target.query;
+    query.cpu_features_add.addFeatureSet(std.Target.wasm.featureSet(&.{ .exception_handling, .simd128 }));
+    return b.resolveTargetQuery(query);
 }
 
 const deps = struct {
@@ -106,7 +122,10 @@ const deps = struct {
 
         // --- our C glue (setjmp-based error handling stays in C) ----------
         m.addIncludePath(b.path("src/c"));
-        m.addCSourceFiles(.{ .root = b.path("src/c"), .files = &.{ "jpeg.c", "webp.c" }, .flags = common });
+        // (WebAssembly: libjpeg's errors longjmp, through the exception-handling proposal.)
+        const sjlj: []const []const u8 = &.{ "-mllvm", "-wasm-enable-sjlj" };
+        m.addCSourceFiles(.{ .root = b.path("src/c"), .files = &.{ "jpeg.c", "webp.c" }, .flags = if (arch.isWasm()) common ++ sjlj else common });
+        if (arch.isWasm()) m.addAssemblyFile(b.path("src/c/wasm_sjlj.S"));
         return lib;
     }
 
