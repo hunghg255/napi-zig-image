@@ -2,6 +2,7 @@
 // (AVA) to node:test: the issue #158 / #159 regressions for fromSvg().
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
 
 import { Transformer } from '../index.mjs'
 import { fixture } from './helpers.mjs'
@@ -121,4 +122,26 @@ test('SVG metadata() reflects pending resize (#158)', () => {
   assert.ok(meta.height > 0)
   assert.equal(meta.width, expected.width)
   assert.equal(meta.height, expected.height)
+})
+
+// Not upstream: fromSvg() renders on the calling thread, so worker threads
+// render at the same time; the font and glyph caches are shared.
+test('fromSvg renders text on several worker threads at once', async () => {
+  const { Worker } = await import('node:worker_threads')
+  const src = `
+    const { parentPort } = require('node:worker_threads')
+    const { Transformer } = require(${JSON.stringify(fileURLToPath(new URL('../index.js', import.meta.url)))})
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="60"><text x="5" y="40" font-size="30">Concurrent glyphs 0123</text></svg>'
+    let sum = 0
+    for (let i = 0; i < 20; i++) sum += Transformer.fromSvg(svg).rawPixelsSync().reduce((a, v) => a + v, 0)
+    parentPort.postMessage(sum)
+  `
+  const sums = await Promise.all(
+    Array.from({ length: 4 }, () => new Promise((resolve, reject) => {
+      const w = new Worker(src, { eval: true })
+      w.once('message', resolve)
+      w.once('error', reject)
+    })),
+  )
+  assert.ok(sums.every((s) => s === sums[0]), `every worker renders the same pixels: ${sums}`)
 })

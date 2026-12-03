@@ -208,6 +208,12 @@ const shapes = {
     <pattern id="p" width="20" height="20" patternUnits="userSpaceOnUse"><rect width="10" height="10" fill="black"/><circle cx="15" cy="15" r="4" fill="red"/></pattern>
     <rect width="100" height="100" fill="url(#p)"/>
   </svg>`,
+  'radii: SVG 2 auto, negative and dashed': `<svg ${NS} width="200" height="100">
+    <ellipse cx="40" cy="50" ry="30" fill="teal"/>
+    <ellipse cx="110" cy="50" rx="-5" ry="20" fill="navy"/>
+    <rect x="140" y="10" width="50" height="40" ry="10" fill="none" stroke="black" stroke-width="4" stroke-dasharray="12 6"/>
+    <circle cx="165" cy="75" r="18" fill="none" stroke="crimson" stroke-width="5" stroke-dasharray="10 5"/>
+  </svg>`,
   'switch, a and conditional processing': `<svg ${NS} width="100" height="50">
     <switch><rect requiredExtensions="http://example.com/x" width="100" height="50" fill="red"/><rect width="100" height="50" fill="green"/></switch>
     <a href="https://example.com"><circle cx="25" cy="25" r="20" fill="blue"/></a>

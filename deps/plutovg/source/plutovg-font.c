@@ -130,6 +130,28 @@ typedef mtx_t plutovg_mutex_t;
 #define plutovg_mutex_unlock(mutex) mtx_unlock(mutex)
 #define plutovg_mutex_destroy(mutex) mtx_destroy(mutex)
 
+#elif defined(__unix__) || defined(__APPLE__)
+
+/* napi-zig-image: a real lock on POSIX too (fromSvg can run on several
+   worker threads at once, and the glyph caches are shared). */
+#include <pthread.h>
+
+typedef pthread_mutex_t plutovg_mutex_t;
+
+static inline void plutovg_mutex_init_recursive(pthread_mutex_t* mutex)
+{
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(mutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
+#define plutovg_mutex_init(mutex) plutovg_mutex_init_recursive(mutex)
+#define plutovg_mutex_lock(mutex) pthread_mutex_lock(mutex)
+#define plutovg_mutex_unlock(mutex) pthread_mutex_unlock(mutex)
+#define plutovg_mutex_destroy(mutex) pthread_mutex_destroy(mutex)
+
 #else
 
 typedef int plutovg_mutex_t;

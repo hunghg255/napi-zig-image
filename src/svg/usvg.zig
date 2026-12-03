@@ -420,6 +420,27 @@ fn isAsciiName(name: []const u8) bool {
     return true;
 }
 
+fn writeRadii(doc: *const xml.Document, id: xml.NodeId, w: *Writer) Writer.Error!void {
+    var values: [2]?[]const u8 = .{ null, null };
+    var units: [2]Unit = .{ .none, .none };
+    for ([_][]const u8{ "rx", "ry" }, 0..) |local, i| {
+        const text = doc.attribute(id, null, local) orelse continue;
+        const len = parseLength(text) orelse continue;
+        if (std.math.signbit(len.number)) continue;
+        values[i] = text;
+        units[i] = len.unit;
+    }
+    // A percentage is relative to the width for rx and the height for ry,
+    // so it cannot be copied to the other axis as text.
+    if (values[0] == null and units[1] != .percent) values[0] = values[1];
+    if (values[1] == null and units[0] != .percent) values[1] = values[0];
+    for (values, [_][]const u8{ "rx", "ry" }) |v, local| if (v) |text| {
+        try w.print(" {s}=\"", .{local});
+        try writeEscaped(w, text, true);
+        try w.writeByte('"');
+    };
+}
+
 fn writeElement(doc: *const xml.Document, id: xml.NodeId, is_root: bool, options: Options, w: *Writer) Writer.Error!void {
     const n = doc.node(id);
     const name = if (std.mem.eql(u8, n.name, "a")) "g" else if (std.mem.eql(u8, n.name, "switch")) "g" else n.name;
@@ -430,8 +451,14 @@ fn writeElement(doc: *const xml.Document, id: xml.NodeId, is_root: bool, options
     for (doc.attributes(id)) |a| {
         if (a.ns == null and std.mem.eql(u8, a.local, "href")) has_plain_href = true;
     }
+    // usvg's `resolve_rx_ry` for rect and ellipse: a negative or invalid
+    // radius is dropped, and a missing one takes the other's value (SVG 2
+    // `auto`).
+    const radii = std.mem.eql(u8, n.name, "rect") or std.mem.eql(u8, n.name, "ellipse");
+    if (radii) try writeRadii(doc, id, w);
     for (doc.attributes(id)) |a| {
         if (!isAsciiName(a.local)) continue;
+        if (radii and a.ns == null and (std.mem.eql(u8, a.local, "rx") or std.mem.eql(u8, a.local, "ry"))) continue;
         var prefix: []const u8 = "";
         if (a.ns) |ns| {
             if (std.mem.eql(u8, ns, xlink_ns)) {
