@@ -5,21 +5,24 @@
 //! `src/simd_entry.zig` (the hot kernels of this file's `Kernels` table)
 //! a second and third time, for x86-64-v3 (AVX2, FMA, BMI2) and x86-64-v4
 //! (AVX-512), as separate objects linked into the same addon, each
-//! exporting its table under its own name. `get()` picks the best table
-//! the CPU and the OS support (CPUID and XGETBV, once). Native builds (a
-//! host build, or a target that already has AVX2) and the other
-//! architectures use the kernels compiled into the addon itself.
+//! exporting a function that returns its table, under its own name.
+//! `get()` picks the best table the CPU and the OS support (CPUID and
+//! XGETBV, once). Native builds (a host build, or a target that already
+//! has AVX2) and the other architectures use the kernels compiled into
+//! the addon itself.
 //!
 //! Every kernel computes the same bytes at every level: they are integer
 //! code, or float code without contraction (Zig's default float mode
-//! never fuses a multiply and an add into an FMA). `NZI_SIMD=baseline`
-//! (or `x86-64-v3`) in the environment caps the level, for tests.
+//! never fuses a multiply and an add into an FMA; where upstream fuses,
+//! `@mulAdd` is exact at every level). `NZI_SIMD=baseline` (or
+//! `x86-64-v3`) in the environment caps the level, for tests.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const resize = @import("resize.zig");
 const png = @import("png.zig");
 const quantize = @import("quantize.zig");
+const ops = @import("ops.zig");
 
 /// The dispatched kernels, as C-ABI function pointers: the tables come
 /// from different compilations.
@@ -33,6 +36,7 @@ pub const Kernels = extern struct {
     resize_vert_f32: *const fn (*const resize.ResizeVertArgs) callconv(.c) void,
     png_filter: *const fn (*const png.FilterArgs) callconv(.c) void,
     quantize: *const fn (*quantize.QuantizeArgs) callconv(.c) void,
+    blur: *const fn (*ops.BlurArgs) callconv(.c) void,
 };
 
 /// This compilation's table.
@@ -46,6 +50,7 @@ pub fn table(comptime name: [:0]const u8) Kernels {
         .resize_vert_f32 = &resize.ResizeVert(f32).run,
         .png_filter = &png.filterRowC,
         .quantize = &quantize.quantizeC,
+        .blur = &ops.blurC,
     };
 }
 
@@ -63,8 +68,8 @@ pub const has_levels = is_x86_64 and !hasX86(.avx2);
 pub const vector_bytes: usize = if (hasX86(.avx512bw)) 64 else if (hasX86(.avx2)) 32 else 16;
 
 const base_table = table("baseline");
-extern const nzi_simd_x86_64_v3: Kernels;
-extern const nzi_simd_x86_64_v4: Kernels;
+extern fn nzi_simd_x86_64_v3() callconv(.c) *const Kernels;
+extern fn nzi_simd_x86_64_v4() callconv(.c) *const Kernels;
 
 pub const Level = enum { baseline, x86_64_v3, x86_64_v4 };
 
@@ -90,8 +95,8 @@ fn tableOf(level: Level) *const Kernels {
     if (!has_levels) return &base_table;
     return switch (level) {
         .baseline => &base_table,
-        .x86_64_v3 => &nzi_simd_x86_64_v3,
-        .x86_64_v4 => &nzi_simd_x86_64_v4,
+        .x86_64_v3 => nzi_simd_x86_64_v3(),
+        .x86_64_v4 => nzi_simd_x86_64_v4(),
     };
 }
 

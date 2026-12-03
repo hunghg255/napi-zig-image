@@ -6,6 +6,7 @@
 const std = @import("std");
 const libm = @import("libm.zig");
 const image = @import("image.zig");
+const simd = @import("simd.zig");
 const Image = image.Image;
 const ColorType = image.ColorType;
 
@@ -353,59 +354,89 @@ fn gaussianKernel(gpa: std.mem.Allocator, width: usize, sigma: f32) ![]f32 {
 /// the sample type after each pass) and f32 otherwise.
 pub fn blur(gpa: std.mem.Allocator, src: Image, sigma_: f32) !Image {
     const sigma = if (sigma_ == 0) 0.8 else sigma_;
-    if (!std.math.isNormal(sigma) or sigma < 0) return error.InvalidSigma;
-    const kernel = try gaussianKernel(gpa, kernelSize(sigma), sigma);
-    defer gpa.free(kernel);
-    var out = try Image.init(src.width, src.height, src.color);
-    errdefer out.deinit();
-    if (src.width == 0 or src.height == 0) return out;
-    var tmp = try Image.init(src.width, src.height, src.color);
-    defer tmp.deinit();
-    switch (src.color) {
-        inline else => |ct| {
-            const T = comptime ct.Sample();
-            const n = comptime ct.channels();
-            if (T == f32) {
-                separable(f32, f32, n, src.samples(f32), tmp.samples(f32), src.width, src.height, kernel, .row);
-                separable(f32, f32, n, tmp.samples(f32), out.samples(f32), src.width, src.height, kernel, .column);
-            } else {
-                const q = try gpa.alloc(u32, kernel.len);
-                defer gpa.free(q);
-                // Rust `as u32` of the scaled weight, capped below 1.0.
-                for (kernel, q) |k, *d| d.* = satCast(u32, @max(@min(k * 32768.0, 32767.0), 0.0));
-                separable(T, u32, n, src.samples(T), tmp.samples(T), src.width, src.height, q, .row);
-                separable(T, u32, n, tmp.samples(T), out.samples(T), src.width, src.height, q, .column);
-            }
-        },
-    }
-    return out;
+    return blurWith(gpa, src, sigma, false);
 }
 
 /// The f32 Gaussian of image-rs `blur_advanced` (used by `unsharpen`):
 /// samples are converted to f32, filtered, then rounded back once.
 fn blurFloat(gpa: std.mem.Allocator, src: Image, sigma: f32) !Image {
+    return blurWith(gpa, src, sigma, true);
+}
+
+fn blurWith(gpa: std.mem.Allocator, src: Image, sigma: f32, float: bool) !Image {
     if (!std.math.isNormal(sigma) or sigma < 0) return error.InvalidSigma;
     const kernel = try gaussianKernel(gpa, kernelSize(sigma), sigma);
     defer gpa.free(kernel);
     var out = try Image.init(src.width, src.height, src.color);
     errdefer out.deinit();
     if (src.width == 0 or src.height == 0) return out;
-    const n_samples = src.pixelCount() * src.color.channels();
-    const a = try gpa.alloc(f32, n_samples);
-    defer gpa.free(a);
-    const b = try gpa.alloc(f32, n_samples);
-    defer gpa.free(b);
-    switch (src.color) {
+    var args: BlurArgs = .{ .src = src.data.ptr, .dst = out.data.ptr, .width = src.width, .height = src.height, .color = @intFromEnum(src.color), .in_f32 = float, .kernel = kernel.ptr, .kernel_len = kernel.len };
+    simd.get().blur(&args);
+    if (!args.ok) return error.OutOfMemory;
+    return out;
+}
+
+/// The arguments of the dispatched blur (`simd.Kernels.blur`): `dst` has
+/// the size of `src`; `in_f32` selects `blurFloat`'s arithmetic.
+pub const BlurArgs = extern struct {
+    src: [*]const u8,
+    dst: [*]u8,
+    width: u32,
+    height: u32,
+    color: u8,
+    in_f32: bool,
+    kernel: [*]const f32,
+    kernel_len: usize,
+    ok: bool = false,
+};
+
+/// Both blurs (`simd.Kernels.blur`). The f32 paths multiply-add with
+/// `@mulAdd` (a fused multiply-add at every level: the FMA instruction,
+/// or the C library's `fmaf` on baseline x86-64), as upstream does.
+pub fn blurC(a: *BlurArgs) callconv(.c) void {
+    blurRun(a) catch return;
+    a.ok = true;
+}
+
+fn blurRun(a: *const BlurArgs) !void {
+    const gpa = image.allocator;
+    const color: ColorType = @enumFromInt(a.color);
+    const kernel = a.kernel[0..a.kernel_len];
+    const width = a.width;
+    const height = a.height;
+    const n_samples = @as(usize, width) * height * color.channels();
+    switch (color) {
         inline else => |ct| {
             const T = comptime ct.Sample();
             const n = comptime ct.channels();
-            for (src.samples(T), a) |s, *d| d.* = toF32(s);
-            separable(f32, f32, n, a, b, src.width, src.height, kernel, .row);
-            separable(f32, f32, n, b, a, src.width, src.height, kernel, .column);
-            for (a, out.samples(T)) |s, *d| d.* = roundCast(T, s);
+            const src: []const T = @as([*]const T, @ptrCast(@alignCast(a.src)))[0..n_samples];
+            const dst: []T = @as([*]T, @ptrCast(@alignCast(a.dst)))[0..n_samples];
+            if (a.in_f32) {
+                const fa = try gpa.alloc(f32, n_samples);
+                defer gpa.free(fa);
+                const fb = try gpa.alloc(f32, n_samples);
+                defer gpa.free(fb);
+                for (src, fa) |v, *d| d.* = toF32(v);
+                separable(f32, f32, n, fa, fb, width, height, kernel, .row);
+                separable(f32, f32, n, fb, fa, width, height, kernel, .column);
+                for (fa, dst) |v, *d| d.* = roundCast(T, v);
+            } else {
+                const tmp = try gpa.alloc(T, n_samples);
+                defer gpa.free(tmp);
+                if (T == f32) {
+                    separable(f32, f32, n, src, tmp, width, height, kernel, .row);
+                    separable(f32, f32, n, tmp, dst, width, height, kernel, .column);
+                } else {
+                    const q = try gpa.alloc(u32, kernel.len);
+                    defer gpa.free(q);
+                    // Rust `as u32` of the scaled weight, capped below 1.0.
+                    for (kernel, q) |k, *d| d.* = satCast(u32, @max(@min(k * 32768.0, 32767.0), 0.0));
+                    separable(T, u32, n, src, tmp, width, height, q, .row);
+                    separable(T, u32, n, tmp, dst, width, height, q, .column);
+                }
+            }
         },
     }
-    return out;
 }
 
 const Pass = enum { row, column };
@@ -418,20 +449,31 @@ fn separable(comptime T: type, comptime K: type, comptime n: usize, src: []const
     const w: usize = width;
     const h: usize = height;
     const A = if (K == u32) u32 else f32;
+    // Four registers of accumulators per step.
+    const L = simd.vector_bytes;
+    const V = @Vector(L, A);
     switch (pass) {
         .row => for (0..h) |y| {
             const row = src[y * w * n ..][0 .. w * n];
             const out = dst[y * w * n ..][0 .. w * n];
-            for (0..w) |x| {
-                var acc: [n]A = undefined;
-                inline for (0..n) |c| acc[c] = widen(A, row[x * n + c]) * hc;
+            // The pixels whose taps are all inside the row: as flat
+            // samples, tap `i` of sample `s` is `s +- (half - i) * n`.
+            const lo = @min(half, w);
+            const hi = if (w > 2 * half) w - half else lo;
+            for (0..lo) |x| inline for (0..n) |c| {
+                out[x * n + c] = rowSample(T, K, A, n, row, w, x, c, kernel);
+            };
+            var s = lo * n;
+            while (s + L <= hi * n) : (s += L) {
+                var acc: V = loadV(A, L, T, row[s..][0..L]) * @as(V, @splat(hc));
                 for (0..half) |i| {
-                    const xa = clampIndex(@as(isize, @intCast(x)) + @as(isize, @intCast(i)) - @as(isize, @intCast(half)), w);
-                    const xb = clampIndex(@as(isize, @intCast(x)) + @as(isize, @intCast(half)) - @as(isize, @intCast(i)), w);
-                    inline for (0..n) |c| acc[c] = mulAcc(A, acc[c], widen(A, row[xa * n + c]) + widen(A, row[xb * n + c]), kernel[i]);
+                    const d = (half - i) * n;
+                    const sum = loadV(A, L, T, row[s - d ..][0..L]) + loadV(A, L, T, row[s + d ..][0..L]);
+                    acc = if (A == f32) @mulAdd(V, sum, @as(V, @splat(kernel[i])), acc) else acc + sum * @as(V, @splat(kernel[i]));
                 }
-                inline for (0..n) |c| out[x * n + c] = store(T, A, acc[c]);
+                inline for (0..L) |k| out[s + k] = store(T, A, acc[k]);
             }
+            while (s < w * n) : (s += 1) out[s] = rowSample(T, K, A, n, row, w, s / n, s % n, kernel);
         },
         .column => {
             // Whole rows at a time: vectors across the row.
@@ -440,15 +482,13 @@ fn separable(comptime T: type, comptime K: type, comptime n: usize, src: []const
                 const out = dst[y * stride ..][0..stride];
                 const center = src[y * stride ..][0..stride];
                 var x: usize = 0;
-                const L = 8;
-                const V = @Vector(L, A);
                 while (x + L <= stride) : (x += L) {
                     var acc: V = loadV(A, L, T, center[x..][0..L]) * @as(V, @splat(hc));
                     for (0..half) |i| {
                         const ya = clampIndex(@as(isize, @intCast(y)) + @as(isize, @intCast(i)) - @as(isize, @intCast(half)), h);
                         const yb = clampIndex(@as(isize, @intCast(y)) + @as(isize, @intCast(half)) - @as(isize, @intCast(i)), h);
-                        const s = loadV(A, L, T, src[ya * stride + x ..][0..L]) + loadV(A, L, T, src[yb * stride + x ..][0..L]);
-                        acc = if (A == f32) @mulAdd(V, s, @as(V, @splat(kernel[i])), acc) else acc + s * @as(V, @splat(kernel[i]));
+                        const sum = loadV(A, L, T, src[ya * stride + x ..][0..L]) + loadV(A, L, T, src[yb * stride + x ..][0..L]);
+                        acc = if (A == f32) @mulAdd(V, sum, @as(V, @splat(kernel[i])), acc) else acc + sum * @as(V, @splat(kernel[i]));
                     }
                     inline for (0..L) |k| out[x + k] = store(T, A, acc[k]);
                 }
@@ -464,6 +504,18 @@ fn separable(comptime T: type, comptime K: type, comptime n: usize, src: []const
             }
         },
     }
+}
+
+/// One output sample of the row pass, with clamped edges.
+inline fn rowSample(comptime T: type, comptime K: type, comptime A: type, comptime n: usize, row: []const T, w: usize, x: usize, c: usize, kernel: []const K) T {
+    const half = kernel.len / 2;
+    var acc: A = widen(A, row[x * n + c]) * kernel[half];
+    for (0..half) |i| {
+        const xa = clampIndex(@as(isize, @intCast(x)) + @as(isize, @intCast(i)) - @as(isize, @intCast(half)), w);
+        const xb = clampIndex(@as(isize, @intCast(x)) + @as(isize, @intCast(half)) - @as(isize, @intCast(i)), w);
+        acc = mulAcc(A, acc, widen(A, row[xa * n + c]) + widen(A, row[xb * n + c]), kernel[i]);
+    }
+    return store(T, A, acc);
 }
 
 inline fn loadV(comptime A: type, comptime L: usize, comptime T: type, s: *const [L]T) @Vector(L, A) {
@@ -929,4 +981,54 @@ test "crop clamps" {
     defer c.deinit();
     try std.testing.expectEqual(@as(u32, 2), c.width);
     try std.testing.expectEqual(@as(u32, 1), c.height);
+}
+
+test "blur: every CPU level, and the vector row pass, match the scalar filter" {
+    var buf: [3]*const simd.Kernels = undefined;
+    const tables = simd.available(&buf);
+    var prng: std.Random.DefaultPrng = .init(3);
+    const rnd = prng.random();
+    const gpa = std.testing.allocator;
+    inline for (.{ ColorType.Rgba8, ColorType.Rgb8, ColorType.La16, ColorType.Rgba32F }) |ct| {
+        for ([_][2]u32{ .{ 53, 9 }, .{ 7, 31 }, .{ 2, 2 } }) |d| {
+            var img = try Image.init(d[0], d[1], ct);
+            defer img.deinit();
+            if (ct.sampleBytes() == 4) {
+                for (img.samples(f32)) |*v| v.* = rnd.float(f32);
+            } else rnd.bytes(img.data);
+            for ([_]f32{ 0.5, 2.0, 7.0 }) |sigma| for ([_]bool{ false, true }) |float| {
+                const kernel = try gaussianKernel(gpa, kernelSize(sigma), sigma);
+                defer gpa.free(kernel);
+                const n = comptime ct.channels();
+                const T = comptime ct.Sample();
+                // The row pass, one sample at a time.
+                if (!float and T != f32) {
+                    const q = try gpa.alloc(u32, kernel.len);
+                    defer gpa.free(q);
+                    for (kernel, q) |k, *o| o.* = satCast(u32, @max(@min(k * 32768.0, 32767.0), 0.0));
+                    const src = img.samples(T);
+                    const out = try gpa.alloc(T, src.len);
+                    defer gpa.free(out);
+                    separable(T, u32, n, src, out, d[0], d[1], q, .row);
+                    for (0..d[1]) |y| for (0..d[0]) |x| for (0..n) |c| {
+                        try std.testing.expectEqual(rowSample(T, u32, u32, n, src[y * d[0] * n ..][0 .. d[0] * n], d[0], x, c, q), out[(y * d[0] + x) * n + c]);
+                    };
+                }
+                var ref = try Image.init(d[0], d[1], ct);
+                defer ref.deinit();
+                var args: BlurArgs = .{ .src = img.data.ptr, .dst = ref.data.ptr, .width = d[0], .height = d[1], .color = @intFromEnum(ct), .in_f32 = float, .kernel = kernel.ptr, .kernel_len = kernel.len };
+                tables[0].blur(&args);
+                try std.testing.expect(args.ok);
+                for (tables[1..]) |t| {
+                    var out = try Image.init(d[0], d[1], ct);
+                    defer out.deinit();
+                    args.dst = out.data.ptr;
+                    args.ok = false;
+                    t.blur(&args);
+                    try std.testing.expect(args.ok);
+                    try std.testing.expectEqualSlices(u8, ref.data, out.data);
+                }
+            };
+        }
+    }
 }

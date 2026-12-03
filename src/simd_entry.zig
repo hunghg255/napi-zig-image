@@ -10,6 +10,13 @@ const level = if (std.Target.x86.featureSetHas(builtin.cpu.features, .avx512bw))
 
 const kernels: simd.Kernels = simd.table(level);
 
+/// (A function rather than the exported table itself: Zig 0.17.1 writes
+/// LLVM bitcode that LLVM rejects, "Invalid type", for an exported
+/// constant of this struct in ReleaseSafe for x86-64-v3.)
+fn get() callconv(.c) *const simd.Kernels {
+    return &kernels;
+}
+
 comptime {
-    @export(&kernels, .{ .name = "nzi_simd_" ++ level, .visibility = .hidden });
+    @export(&get, .{ .name = "nzi_simd_" ++ level, .visibility = .hidden });
 }
