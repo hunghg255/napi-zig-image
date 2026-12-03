@@ -195,12 +195,8 @@ test('errors carry upstream messages and codes', async () => {
 test('features not ported yet throw a clear error', async () => {
   const t = new zig.Transformer(PNG)
   const notYet = /not implemented yet/
-  for (const name of ['avifSync', 'heicSync', 'bmpSync', 'icoSync', 'tiffSync', 'pnmSync', 'tgaSync', 'farbfeldSync']) {
-    assert.throws(() => t[name](), notYet, name)
-  }
-  for (const name of ['avif', 'heic', 'bmp', 'ico', 'tiff', 'pnm', 'tga', 'farbfeld']) {
-    await assert.rejects(() => t[name](), notYet, name)
-  }
+  assert.throws(() => t.heicSync(), notYet)
+  await assert.rejects(() => t.heic(), notYet)
   assert.throws(() => zig.Transformer.fromSvg('<svg/>'), notYet)
   assert.throws(() => zig.losslessCompressPngSync(PNG), notYet)
   assert.throws(() => zig.compressJpegSync(JPEG), notYet)
@@ -208,9 +204,6 @@ test('features not ported yet throw a clear error', async () => {
   await assert.rejects(() => zig.losslessCompressPng(PNG), notYet)
   await assert.rejects(() => zig.compressJpeg(JPEG), notYet)
   await assert.rejects(() => zig.pngQuantize(PNG), notYet)
-  // A GIF decodes upstream; here it is reported as not implemented.
-  const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
-  assert.throws(() => new zig.Transformer(gif).metadataSync(), /Decoding Gif is not implemented yet/)
 })
 
 test('an aborted signal rejects with its reason', async () => {
