@@ -9,7 +9,7 @@ import { join } from 'node:path'
 import { decode } from 'blurhash'
 
 import { BlendMode, Gravity, JsColorType, ResizeFit, Transformer } from '../index.mjs'
-import { PNG, JPEG, WITH_EXIF_JPG, ORIENTATION_DIR } from './helpers.mjs'
+import { PNG, JPEG, WITH_EXIF_JPG, ORIENTATION_DIR, fixture } from './helpers.mjs'
 
 test('should be able to get metadata from png', async () => {
   const decoder = new Transformer(PNG)
@@ -84,7 +84,9 @@ test('raw rgba pixels still report format "png" (#158)', () => {
   assert.equal(meta.format, 'png')
 })
 
-test('should be able to create transformer from SVG', { todo: 'SVG rendering (resvg) is not ported yet' })
+test('should be able to create transformer from SVG', () => {
+  assert.doesNotThrow(() => Transformer.fromSvg(fixture('input-debian.svg')).jpegSync())
+})
 
 const CANONICAL_WIDTH = 64
 const CANONICAL_HEIGHT = 48

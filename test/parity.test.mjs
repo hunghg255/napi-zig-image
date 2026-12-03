@@ -197,7 +197,6 @@ test('features not ported yet throw a clear error', async () => {
   const notYet = /not implemented yet/
   assert.throws(() => t.heicSync(), notYet)
   await assert.rejects(() => t.heic(), notYet)
-  assert.throws(() => zig.Transformer.fromSvg('<svg/>'), notYet)
 })
 
 test('an aborted signal rejects with its reason', async () => {
