@@ -17,6 +17,8 @@ test {
     _ = @import("pipeline.zig");
     _ = @import("avif.zig");
     _ = @import("formats.zig");
+    _ = @import("jxl.zig");
+    _ = @import("jxl_hdr.zig");
 }
 
 // Runs every pixel operation on every color type: instantiates all the

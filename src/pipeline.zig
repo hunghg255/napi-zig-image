@@ -12,6 +12,7 @@ const ops = @import("ops.zig");
 const resize = @import("resize.zig");
 const avif = @import("avif.zig");
 const formats = @import("formats.zig");
+const jxl = @import("jxl.zig");
 
 const Image = image.Image;
 const ColorType = image.ColorType;
@@ -189,7 +190,10 @@ pub const Source = struct {
                 };
             },
             .heic => return self.fail(notImplemented("Decoding HEIC")),
-            .jxl => return self.fail(notImplemented("Decoding JPEG XL")),
+            .jxl => jxl.decode(self.bytes, &msg) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.DecodeFailed => return self.fail(.init(.InvalidArg, "Decode jxl image failed: {s}", .{msg.slice()})),
+            },
             // Not among upstream's image-rs features (nor ported here).
             .gif, .openexr, .farbfeld, .qoi, .svg, .tga => return self.fail(.init(.InvalidArg, "Decode image failed The image format {s} is not supported", .{debugName(fmt)})),
             .tiff, .bmp, .ico, .pnm, .dds, .hdr => formats.decode(fmt, self.bytes, &msg) catch |err| switch (err) {
