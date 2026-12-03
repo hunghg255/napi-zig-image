@@ -13,6 +13,7 @@ const std = @import("std");
 const libm = @import("libm.zig");
 const image = @import("image.zig");
 const ops = @import("ops.zig");
+const simd = @import("simd.zig");
 const Image = image.Image;
 const Allocator = std.mem.Allocator;
 
@@ -141,29 +142,23 @@ fn resizeTyped(comptime T: type, comptime n: usize, gpa: Allocator, src: Image, 
     {
         const ws = try Weights.init(gpa, src.height, out.height, filter);
         defer ws.deinit(gpa);
-        const s = src.samples(T);
-        const L = 8;
-        const V = @Vector(L, f32);
-        for (0..nh) |oy| {
-            const row = tmp[oy * stride ..][0..stride];
-            const wv = ws.w[ws.offset[oy]..][0..ws.count[oy]];
-            const top: usize = ws.left[oy];
-            var x: usize = 0;
-            while (x + L <= stride) : (x += L) {
-                var acc: V = @splat(0);
-                for (wv, 0..) |k, i| {
-                    const in: @Vector(L, T) = s[(top + i) * stride + x ..][0..L].*;
-                    const f: V = if (T == f32) in else @floatFromInt(in);
-                    acc += f * @as(V, @splat(k));
-                }
-                row[x..][0..L].* = acc;
-            }
-            while (x < stride) : (x += 1) {
-                var acc: f32 = 0;
-                for (wv, 0..) |k, i| acc += ops.toF32(s[(top + i) * stride + x]) * k;
-                row[x] = acc;
-            }
-        }
+        const args: ResizeVertArgs = .{
+            .src = src.data.ptr,
+            .stride = stride,
+            .dst = tmp.ptr,
+            .dst_h = nh,
+            .left = ws.left.ptr,
+            .count = ws.count.ptr,
+            .offset = ws.offset.ptr,
+            .weights = ws.w.ptr,
+        };
+        const k = simd.get();
+        const f = switch (T) {
+            u8 => k.resize_vert_u8,
+            u16 => k.resize_vert_u16,
+            else => k.resize_vert_f32,
+        };
+        f(&args);
     }
 
     // Horizontal: clamp to the sample range, round to the sample type.
@@ -191,6 +186,55 @@ fn resizeTyped(comptime T: type, comptime n: usize, gpa: Allocator, src: Image, 
             }
         }
     }
+}
+
+/// The arguments of the dispatched vertical pass of `resizeExact`
+/// (`simd.Kernels.resize_vert_*`).
+pub const ResizeVertArgs = extern struct {
+    src: [*]const u8,
+    /// Samples per row.
+    stride: usize,
+    dst: [*]f32,
+    dst_h: usize,
+    left: [*]const u32,
+    count: [*]const u32,
+    offset: [*]const usize,
+    weights: [*]const f32,
+};
+
+/// The vertical pass of `resizeExact` over samples of type `T`: f32 rows
+/// of the source width, each the weighted sum of `count` source rows (in
+/// order, without FMA, so every level computes the same floats).
+pub fn ResizeVert(comptime T: type) type {
+    return struct {
+        pub fn run(a: *const ResizeVertArgs) callconv(.c) void {
+            const s: [*]const T = @ptrCast(@alignCast(a.src));
+            const stride = a.stride;
+            // Four registers of f32 per step.
+            const L = simd.vector_bytes;
+            const V = @Vector(L, f32);
+            for (0..a.dst_h) |oy| {
+                const row = a.dst[oy * stride ..][0..stride];
+                const wv = a.weights[a.offset[oy]..][0..a.count[oy]];
+                const top: usize = a.left[oy];
+                var x: usize = 0;
+                while (x + L <= stride) : (x += L) {
+                    var acc: V = @splat(0);
+                    for (wv, 0..) |k, i| {
+                        const in: @Vector(L, T) = s[(top + i) * stride + x ..][0..L].*;
+                        const f: V = if (T == f32) in else @floatFromInt(in);
+                        acc += f * @as(V, @splat(k));
+                    }
+                    row[x..][0..L].* = acc;
+                }
+                while (x < stride) : (x += 1) {
+                    var acc: f32 = 0;
+                    for (wv, 0..) |k, i| acc += ops.toF32(s[(top + i) * stride + x]) * k;
+                    row[x] = acc;
+                }
+            }
+        }
+    };
 }
 
 /// image-rs `resize_dimensions`.
@@ -386,73 +430,222 @@ inline fn clip8(v: i32, precision: u5) u8 {
     return @intCast(std.math.clamp(v >> precision, 0, 255));
 }
 
+/// The arguments of the dispatched vertical pass (`simd.Kernels`).
+pub const FastVertArgs = extern struct {
+    /// First sample of the first source row to read (column `x0`).
+    src: [*]const u8,
+    src_stride: usize,
+    dst: [*]u8,
+    /// Bytes per destination row (a multiple of 4).
+    dst_row: usize,
+    dst_h: usize,
+    start: [*]const u32,
+    size: [*]const u32,
+    window: usize,
+    values: [*]const i16,
+    precision: u32,
+};
+
+/// The arguments of the dispatched horizontal pass. `kpairs` holds the
+/// weights of each output pixel as pairs, each pair repeated for the four
+/// channels (`k0 k1 k0 k1 k0 k1 k0 k1`), `kstride` i16 apart; an odd last
+/// weight is paired with 0.
+pub const FastHorizArgs = extern struct {
+    src: [*]const u8,
+    src_stride: usize,
+    dst: [*]u8,
+    dst_w: usize,
+    dst_h: usize,
+    start: [*]const u32,
+    size: [*]const u32,
+    kpairs: [*]const i16,
+    kstride: usize,
+    precision: u32,
+};
+
 /// Vertical pass over RGBA8 rows: `dst` is `dst_w` pixels wide, read from
 /// source column `x0`.
 fn vertPass(src: []const u8, src_w: usize, dst: []u8, dst_w: usize, dst_h: usize, x0: usize, c: Coeffs) void {
-    const stride = src_w * 4;
-    const n = dst_w * 4;
-    const initial: i32 = @as(i32, 1) << (c.precision - 1);
-    const L = 16;
-    const V = @Vector(L, i32);
-    for (0..dst_h) |oy| {
-        const ks = c.chunk(oy);
-        const y0: usize = c.start[oy];
-        const out = dst[oy * n ..][0..n];
-        var k: usize = 0;
-        while (k + L <= n) : (k += L) {
-            var acc: V = @splat(initial);
-            for (ks, 0..) |w, i| {
-                const in: @Vector(L, u8) = src[(y0 + i) * stride + x0 * 4 + k ..][0..L].*;
-                // i16 x i16 -> i32: SSE2's pmullw / pmulhw (or pmaddwd),
-                // where an i32 multiply would need SSE4.1.
-                const a: @Vector(L, i16) = in;
-                const b: @Vector(L, i16) = @splat(w);
-                acc += @as(V, a) * @as(V, b);
-            }
-            const shifted = acc >> @splat(c.precision);
-            const clamped = @min(@max(shifted, @as(V, @splat(0))), @as(V, @splat(255)));
-            out[k..][0..L].* = @as(@Vector(L, u8), @intCast(clamped));
-        }
-        while (k < n) : (k += 1) {
-            var acc: i32 = initial;
-            for (ks, 0..) |w, i| acc += @as(i32, src[(y0 + i) * stride + x0 * 4 + k]) * w;
-            out[k] = clip8(acc, c.precision);
-        }
-    }
+    const args: FastVertArgs = .{
+        .src = src[x0 * 4 ..].ptr,
+        .src_stride = src_w * 4,
+        .dst = dst.ptr,
+        .dst_row = dst_w * 4,
+        .dst_h = dst_h,
+        .start = c.start.ptr,
+        .size = c.size.ptr,
+        .window = c.window,
+        .values = c.values.ptr,
+        .precision = c.precision,
+    };
+    simd.get().fast_vert(&args);
 }
 
 /// Horizontal pass over RGBA8 rows, reading source rows from `y0`.
-fn horizPass(src: []const u8, src_w: usize, dst: []u8, dst_w: usize, dst_h: usize, y0: usize, c: Coeffs) void {
-    const initial: i32 = @as(i32, 1) << (c.precision - 1);
-    const V = @Vector(4, i32);
-    const V16 = @Vector(16, i32);
-    for (0..dst_h) |y| {
-        const row = src[(y0 + y) * src_w * 4 ..][0 .. src_w * 4];
-        const out = dst[y * dst_w * 4 ..][0 .. dst_w * 4];
-        for (0..dst_w) |ox| {
-            const ks = c.chunk(ox);
-            const x0: usize = c.start[ox];
-            // Four taps (16 samples) per step, then the four partial sums.
-            var acc16: V16 = @splat(0);
+fn horizPass(gpa: Allocator, src: []const u8, src_w: usize, dst: []u8, dst_w: usize, dst_h: usize, y0: usize, c: Coeffs) !void {
+    const pairs = (c.window + 1) / 2;
+    const kstride = pairs * 8;
+    const kp = try gpa.alloc(i16, kstride * dst_w);
+    defer gpa.free(kp);
+    @memset(kp, 0);
+    for (0..dst_w) |ox| {
+        const ks = c.chunk(ox);
+        const d = kp[ox * kstride ..][0..kstride];
+        for (ks, 0..) |k, i| {
+            const at = (i / 2) * 8 + i % 2;
+            inline for (0..4) |ch| d[at + 2 * ch] = k;
+        }
+    }
+    const args: FastHorizArgs = .{
+        .src = src[y0 * src_w * 4 ..].ptr,
+        .src_stride = src_w * 4,
+        .dst = dst.ptr,
+        .dst_w = dst_w,
+        .dst_h = dst_h,
+        .start = c.start.ptr,
+        .size = c.size.ptr,
+        .kpairs = kp.ptr,
+        .kstride = kstride,
+        .precision = c.precision,
+    };
+    simd.get().fast_horiz(&args);
+}
+
+/// The output samples: `acc >> precision`, clamped to 0..255.
+inline fn pack(comptime n: usize, acc: @Vector(n, i32), precision: u5) @Vector(n, u8) {
+    const shifted = acc >> @splat(precision);
+    const zero: @Vector(n, i32) = @splat(0);
+    const max: @Vector(n, i32) = @splat(255);
+    return @intCast(@min(@max(shifted, zero), max));
+}
+
+/// Interleaves two vectors: `a0 b0 a1 b1 ...`.
+fn interleaveMask(comptime n: usize) [2 * n]i32 {
+    var m: [2 * n]i32 = undefined;
+    for (0..n) |i| {
+        m[2 * i] = @intCast(i);
+        m[2 * i + 1] = ~@as(i32, @intCast(i));
+    }
+    return m;
+}
+
+/// `n` output samples of one destination row: two source rows per
+/// `pmaddwd` (`row0[x] * k0 + row1[x] * k1`).
+inline fn vertChunk(comptime n: usize, src: [*]const u8, stride: usize, ks: []const i16, precision: u5, out: [*]u8) void {
+    const I = @Vector(n, i32);
+    const W = @Vector(2 * n, i16);
+    const mask = comptime interleaveMask(n);
+    var acc: I = @splat(@as(i32, 1) << (precision - 1));
+    var p = src;
+    var i: usize = 0;
+    while (i + 2 <= ks.len) : (i += 2) {
+        const r0: @Vector(n, u8) = p[0..n].*;
+        const r1: @Vector(n, u8) = p[stride..][0..n].*;
+        const px: W = @shuffle(u8, r0, r1, mask);
+        const kk: W = @shuffle(i16, @Vector(2, i16){ ks[i], ks[i + 1] }, undefined, pairMask(n));
+        acc += simd.madd(n, px, kk);
+        p += 2 * stride;
+    }
+    if (i < ks.len) {
+        const r0: @Vector(n, u8) = p[0..n].*;
+        const px: W = @shuffle(u8, r0, @as(@Vector(n, u8), @splat(0)), mask);
+        const kk: W = @shuffle(i16, @Vector(2, i16){ ks[i], 0 }, undefined, pairMask(n));
+        acc += simd.madd(n, px, kk);
+    }
+    out[0..n].* = pack(n, acc, precision);
+}
+
+fn pairMask(comptime n: usize) [2 * n]i32 {
+    var m: [2 * n]i32 = undefined;
+    for (0..2 * n) |i| m[i] = @intCast(i % 2);
+    return m;
+}
+
+/// The vertical pass (`simd.Kernels.fast_vert`).
+pub fn fastVertC(a: *const FastVertArgs) callconv(.c) void {
+    const precision: u5 = @intCast(a.precision);
+    const n = a.dst_row;
+    const big = simd.vector_bytes * 2;
+    for (0..a.dst_h) |oy| {
+        const ks = a.values[oy * a.window ..][0..a.size[oy]];
+        const src = a.src + a.start[oy] * a.src_stride;
+        const out = a.dst + oy * n;
+        var k: usize = 0;
+        while (k + big <= n) : (k += big) vertChunk(big, src + k, a.src_stride, ks, precision, out + k);
+        while (k + 16 <= n) : (k += 16) vertChunk(16, src + k, a.src_stride, ks, precision, out + k);
+        while (k + 4 <= n) : (k += 4) vertChunk(4, src + k, a.src_stride, ks, precision, out + k);
+    }
+}
+
+/// Byte shuffle of `t` RGBA pixels into channel pairs of consecutive
+/// pixels: `r0 r1 g0 g1 b0 b1 a0 a1 r2 r3 ...`.
+fn channelPairMask(comptime t: usize) [4 * t]i32 {
+    var m: [4 * t]i32 = undefined;
+    for (0..t / 2) |pair| {
+        for (0..4) |ch| {
+            m[pair * 8 + ch * 2] = @intCast(pair * 8 + ch);
+            m[pair * 8 + ch * 2 + 1] = @intCast(pair * 8 + 4 + ch);
+        }
+    }
+    return m;
+}
+
+/// The sum of the 4-lane groups of `v`.
+inline fn sum4(comptime n: usize, v: @Vector(n, i32)) @Vector(4, i32) {
+    if (n == 4) return v;
+    const h = n / 2;
+    const lo: @Vector(h, i32) = @shuffle(i32, v, undefined, std.simd.iota(i32, h));
+    const hi: @Vector(h, i32) = @shuffle(i32, v, undefined, std.simd.iota(i32, h) + @as(@Vector(h, i32), @splat(h)));
+    return sum4(h, lo + hi);
+}
+
+/// `t` taps (an even number) of one output pixel.
+inline fn horizTaps(comptime t: usize, p: [*]const u8, kp: [*]const i16) @Vector(2 * t, i32) {
+    const px: @Vector(4 * t, u8) = p[0 .. 4 * t].*;
+    const w: @Vector(4 * t, i16) = @shuffle(u8, px, undefined, channelPairMask(t));
+    return simd.madd(2 * t, w, kp[0 .. 4 * t].*);
+}
+
+/// The horizontal pass (`simd.Kernels.fast_horiz`).
+pub fn fastHorizC(a: *const FastHorizArgs) callconv(.c) void {
+    const precision: u5 = @intCast(a.precision);
+    const initial: i32 = @as(i32, 1) << (precision - 1);
+    // Taps per step: one 32-byte or 64-byte load of pixels.
+    const T: usize = @max(8, simd.vector_bytes / 4);
+    for (0..a.dst_h) |y| {
+        const row = a.src + y * a.src_stride;
+        const out = a.dst + y * a.dst_w * 4;
+        for (0..a.dst_w) |ox| {
+            const n: usize = a.size[ox];
+            var p = row + @as(usize, a.start[ox]) * 4;
+            var kp = a.kpairs + ox * a.kstride;
+            var acc_big: @Vector(2 * T, i32) = @splat(0);
             var i: usize = 0;
-            while (i + 4 <= ks.len) : (i += 4) {
-                const p: @Vector(16, u8) = row[(x0 + i) * 4 ..][0..16].*;
-                const kq: @Vector(4, i16) = ks[i..][0..4].*;
-                const kv: @Vector(16, i16) = @shuffle(i16, kq, undefined, [16]i32{ 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3 });
-                const a: @Vector(16, i16) = p;
-                acc16 += @as(V16, a) * @as(V16, kv);
+            while (i + T <= n) : (i += T) {
+                acc_big += horizTaps(T, p, kp);
+                p += 4 * T;
+                kp += 4 * T;
             }
-            var acc: V = @as(V, @splat(initial)) + @shuffle(i32, acc16, undefined, [4]i32{ 0, 1, 2, 3 }) +
-                @shuffle(i32, acc16, undefined, [4]i32{ 4, 5, 6, 7 }) + @shuffle(i32, acc16, undefined, [4]i32{ 8, 9, 10, 11 }) +
-                @shuffle(i32, acc16, undefined, [4]i32{ 12, 13, 14, 15 });
-            while (i < ks.len) : (i += 1) {
-                const p: @Vector(4, u8) = row[(x0 + i) * 4 ..][0..4].*;
-                const a: @Vector(4, i16) = p;
-                acc += @as(V, a) * @as(V, @as(@Vector(4, i16), @splat(ks[i])));
+            var acc: @Vector(4, i32) = sum4(2 * T, acc_big) + @as(@Vector(4, i32), @splat(initial));
+            while (i + 4 <= n) {
+                acc += sum4(8, horizTaps(4, p, kp));
+                p += 16;
+                kp += 16;
+                i += 4;
             }
-            const shifted = acc >> @splat(c.precision);
-            const clamped = @min(@max(shifted, @as(V, @splat(0))), @as(V, @splat(255)));
-            out[ox * 4 ..][0..4].* = @as(@Vector(4, u8), @intCast(clamped));
+            if (i + 2 <= n) {
+                acc += horizTaps(2, p, kp);
+                p += 8;
+                kp += 8;
+                i += 2;
+            }
+            if (i < n) {
+                // The last weight, paired with 0: one pixel's channels.
+                const px: @Vector(4, u8) = p[0..4].*;
+                const w: @Vector(8, i16) = @shuffle(u8, px, @as(@Vector(4, u8), @splat(0)), [8]i32{ 0, -1, 1, -2, 2, -3, 3, -4 });
+                acc += simd.madd(4, w, kp[0..8].*);
+            }
+            out[ox * 4 ..][0..4].* = pack(4, acc, precision);
         }
     }
 }
@@ -474,6 +667,11 @@ const recip_alpha: [256]u32 = blk: {
 /// fir `multiply_alpha_inplace` (U8x4): 8 pixels per step in u16 lanes;
 /// opaque runs are left as they are (`mul_div_255(c, 255) == c`).
 pub fn multiplyAlpha(px: []u8) void {
+    multiplyAlphaTimes(1, px);
+}
+
+/// `multiplyAlpha` `times` times over, in one pass.
+fn multiplyAlphaTimes(comptime times: usize, px: []u8) void {
     const N = 8;
     const alpha_idx = comptime blk: {
         var m: [N * 4]i32 = undefined;
@@ -488,17 +686,40 @@ pub fn multiplyAlpha(px: []u8) void {
     const W = @Vector(N * 4, u16);
     var i: usize = 0;
     while (i + N * 4 <= px.len) : (i += N * 4) {
-        const p: @Vector(N * 4, u8) = px[i..][0 .. N * 4].*;
+        var p: @Vector(N * 4, u8) = px[i..][0 .. N * 4].*;
         const a = @shuffle(u8, p, undefined, alpha_idx);
         if (@reduce(.And, a == @as(@Vector(N * 4, u8), @splat(255)))) continue;
-        const t = @as(W, p) * @as(W, a) + @as(W, @splat(128));
-        const r = ((t >> @splat(8)) + t) >> @splat(8);
-        px[i..][0 .. N * 4].* = @select(u8, is_alpha, p, @as(@Vector(N * 4, u8), @intCast(r)));
+        inline for (0..times) |_| {
+            const t = @as(W, p) * @as(W, a) + @as(W, @splat(128));
+            const r = ((t >> @splat(8)) + t) >> @splat(8);
+            p = @select(u8, is_alpha, p, @as(@Vector(N * 4, u8), @intCast(r)));
+        }
+        px[i..][0 .. N * 4].* = p;
     }
     while (i < px.len) : (i += 4) {
         const a = px[i + 3];
-        inline for (0..3) |c| px[i + c] = mulDiv255(px[i + c], a);
+        inline for (0..3) |c| {
+            inline for (0..times) |_| px[i + c] = mulDiv255(px[i + c], a);
+        }
     }
+}
+
+/// Whether every alpha sample of RGBA8 pixels is 255.
+fn allOpaque(px: []const u8) bool {
+    const N = 64;
+    const alpha_mask: @Vector(N, u8) = comptime blk: {
+        var m: [N]u8 = undefined;
+        for (0..N) |k| m[k] = if (k % 4 == 3) 0 else 255;
+        break :blk m;
+    };
+    const ones: @Vector(N, u8) = @splat(255);
+    var i: usize = 0;
+    while (i + N <= px.len) : (i += N) {
+        const p: @Vector(N, u8) = px[i..][0..N].*;
+        if (!@reduce(.And, (p | alpha_mask) == ones)) return false;
+    }
+    while (i < px.len) : (i += 4) if (px[i + 3] != 255) return false;
+    return true;
 }
 
 /// fir `divide_alpha_inplace` (U8x4): 4 pixels per step in u32 lanes;
@@ -572,9 +793,16 @@ pub const FastOptions = struct {
 /// centering, which fir clamps to 1.0, so the crop keeps the right/bottom
 /// edge rather than the centre.
 pub fn fastResize(gpa: Allocator, src: Image, opts: FastOptions) !Image {
-    var rgba = try image.convert(src, .Rgba8);
-    defer rgba.deinit();
-    multiplyAlpha(rgba.data);
+    // Premultiplying opaque pixels changes nothing: an opaque RGBA8
+    // source is read in place, and a source without alpha is only
+    // converted.
+    const premultiply = src.color.hasAlpha() and !(src.color == .Rgba8 and allOpaque(src.data));
+    var converted: ?Image = null;
+    defer if (converted) |*c| c.deinit();
+    if (src.color != .Rgba8 or premultiply) converted = try image.convert(src, .Rgba8);
+    // (Written only through `converted`, when there is something to
+    // premultiply.)
+    const pixels: []const u8 = if (converted) |c| c.data else src.data;
 
     var dw = opts.width;
     var dh = opts.height orelse defaultHeight(opts.width, src.width, src.height);
@@ -598,13 +826,14 @@ pub fn fastResize(gpa: Allocator, src: Image, opts: FastOptions) !Image {
         // fir `copy_image`.
         const l: usize = ops.satCast(usize, crop.left);
         const t: usize = ops.satCast(usize, crop.top);
-        for (0..dh) |y| @memcpy(out.data[y * dw * 4 ..][0 .. dw * 4], rgba.data[((t + y) * src.width + l) * 4 ..][0 .. dw * 4]);
+        if (premultiply) multiplyAlpha(converted.?.data);
+        for (0..dh) |y| @memcpy(out.data[y * dw * 4 ..][0 .. dw * 4], pixels[((t + y) * src.width + l) * 4 ..][0 .. dw * 4]);
         divideAlpha(out.data);
         return out;
     }
 
-    // The resizer's own premultiplication.
-    multiplyAlpha(rgba.data);
+    // Upstream's premultiplication, then the resizer's own.
+    if (premultiply) multiplyAlphaTimes(2, converted.?.data);
 
     const need_h = @as(f64, @floatFromInt(dw)) != crop.width or crop.left != @round(crop.left);
     const need_v = @as(f64, @floatFromInt(dh)) != crop.height or crop.top != @round(crop.top);
@@ -618,17 +847,17 @@ pub fn fastResize(gpa: Allocator, src: Image, opts: FastOptions) !Image {
         const tw: usize = hc.max_end - x_first;
         const tmp = try gpa.alloc(u8, tw * dh * 4);
         defer gpa.free(tmp);
-        vertPass(rgba.data, sw, tmp, tw, dh, x_first, vc);
+        vertPass(pixels, sw, tmp, tw, dh, x_first, vc);
         for (hc.start) |*s| s.* -= x_first;
-        horizPass(tmp, tw, out.data, dw, dh, 0, hc);
+        try horizPass(gpa, tmp, tw, out.data, dw, dh, 0, hc);
     } else if (need_h) {
         const hc = try Coeffs.init(gpa, src.width, crop.left, crop.left + crop.width, dw, opts.filter);
         defer hc.deinit(gpa);
-        horizPass(rgba.data, sw, out.data, dw, dh, ops.satCast(usize, crop.top), hc);
+        try horizPass(gpa, pixels, sw, out.data, dw, dh, ops.satCast(usize, crop.top), hc);
     } else if (need_v) {
         const vc = try Coeffs.init(gpa, src.height, crop.top, crop.top + crop.height, dh, opts.filter);
         defer vc.deinit(gpa);
-        vertPass(rgba.data, sw, out.data, dw, dh, ops.satCast(usize, crop.left), vc);
+        vertPass(pixels, sw, out.data, dw, dh, ops.satCast(usize, crop.left), vc);
     }
     divideAlpha(out.data);
     // Upstream's own divide.
@@ -657,8 +886,17 @@ test "vector alpha multiply / divide match the scalar formulas" {
     while (j < expect.len) : (j += 4) inline for (0..3) |c| {
         expect[j + c] = mulDiv255(expect[j + c], expect[j + 3]);
     };
+    var twice = buf;
     multiplyAlpha(&buf);
     try std.testing.expectEqualSlices(u8, &expect, &buf);
+    multiplyAlpha(&buf);
+    multiplyAlphaTimes(2, &twice);
+    try std.testing.expectEqualSlices(u8, &buf, &twice);
+    @memcpy(&buf, &expect);
+    try std.testing.expect(!allOpaque(&buf));
+    for (0..buf.len / 4) |k| twice[k * 4 + 3] = 255;
+    try std.testing.expect(allOpaque(&twice));
+    try std.testing.expect(!allOpaque(twice[0 .. twice.len - 4] ++ [4]u8{ 1, 2, 3, 254 }));
     j = 0;
     while (j < expect.len) : (j += 4) {
         const r = recip_alpha[expect[j + 3]];
@@ -681,4 +919,78 @@ test "fast resize keeps a flat opaque image flat" {
             while (j < r.data.len) : (j += 4) try std.testing.expectEqualSlices(u8, &.{ 10, 200, 33, 255 }, r.data[j..][0..4]);
         }
     }
+}
+
+/// The convolution of the fast passes, one sample at a time.
+fn refVert(a: FastVertArgs, out: []u8) void {
+    const precision: u5 = @intCast(a.precision);
+    for (0..a.dst_h) |oy| {
+        const ks = a.values[oy * a.window ..][0..a.size[oy]];
+        for (0..a.dst_row) |x| {
+            var acc: i32 = @as(i32, 1) << (precision - 1);
+            for (ks, 0..) |k, i| acc += @as(i32, a.src[(a.start[oy] + i) * a.src_stride + x]) * k;
+            out[oy * a.dst_row + x] = clip8(acc, precision);
+        }
+    }
+}
+
+fn refHoriz(a: FastHorizArgs, values: []const i16, window: usize, out: []u8) void {
+    const precision: u5 = @intCast(a.precision);
+    for (0..a.dst_h) |y| for (0..a.dst_w) |ox| for (0..4) |ch| {
+        const ks = values[ox * window ..][0..a.size[ox]];
+        var acc: i32 = @as(i32, 1) << (precision - 1);
+        for (ks, 0..) |k, i| acc += @as(i32, a.src[y * a.src_stride + (a.start[ox] + i) * 4 + ch]) * k;
+        out[(y * a.dst_w + ox) * 4 + ch] = clip8(acc, precision);
+    };
+}
+
+/// Checks every kernel table this CPU runs against the scalar reference.
+pub fn checkFastKernels(gpa: Allocator, tables: []const *const simd.Kernels) !void {
+    var prng: std.Random.DefaultPrng = .init(42);
+    const rnd = prng.random();
+    const sw = 301;
+    const sh = 97;
+    const src = try gpa.alloc(u8, sw * sh * 4);
+    defer gpa.free(src);
+    rnd.bytes(src);
+    for ([_]FastFilter{ .Box, .Bilinear, .Lanczos3, .Mitchell }) |filter| for ([_][2]u32{ .{ 7, 5 }, .{ 64, 33 }, .{ 150, 90 }, .{ 299, 40 }, .{ 1, 1 } }) |d| {
+        const hc = try Coeffs.init(gpa, sw, 0, sw, d[0], filter);
+        defer hc.deinit(gpa);
+        const vc = try Coeffs.init(gpa, sh, 0, sh, d[1], filter);
+        defer vc.deinit(gpa);
+        const vout = try gpa.alloc(u8, sw * 4 * d[1]);
+        defer gpa.free(vout);
+        const vref = try gpa.alloc(u8, sw * 4 * d[1]);
+        defer gpa.free(vref);
+        // Columns 3.. of the source: an odd offset and width.
+        const vw = sw - 3;
+        const va: FastVertArgs = .{ .src = src.ptr + 12, .src_stride = sw * 4, .dst = vout.ptr, .dst_row = vw * 4, .dst_h = d[1], .start = vc.start.ptr, .size = vc.size.ptr, .window = vc.window, .values = vc.values.ptr, .precision = vc.precision };
+        refVert(va, vref);
+        const pairs = (hc.window + 1) / 2;
+        const kp = try gpa.alloc(i16, pairs * 8 * d[0]);
+        defer gpa.free(kp);
+        @memset(kp, 0);
+        for (0..d[0]) |ox| for (hc.chunk(ox), 0..) |k, i| {
+            inline for (0..4) |ch| kp[ox * pairs * 8 + (i / 2) * 8 + i % 2 + 2 * ch] = k;
+        };
+        const hout = try gpa.alloc(u8, d[0] * 4 * sh);
+        defer gpa.free(hout);
+        const href = try gpa.alloc(u8, d[0] * 4 * sh);
+        defer gpa.free(href);
+        const ha: FastHorizArgs = .{ .src = src.ptr, .src_stride = sw * 4, .dst = hout.ptr, .dst_w = d[0], .dst_h = sh, .start = hc.start.ptr, .size = hc.size.ptr, .kpairs = kp.ptr, .kstride = pairs * 8, .precision = hc.precision };
+        refHoriz(ha, hc.values, hc.window, href);
+        for (tables) |t| {
+            @memset(vout, 0);
+            t.fast_vert(&va);
+            try std.testing.expectEqualSlices(u8, vref[0 .. vw * 4 * d[1]], vout[0 .. vw * 4 * d[1]]);
+            @memset(hout, 0);
+            t.fast_horiz(&ha);
+            try std.testing.expectEqualSlices(u8, href, hout);
+        }
+    };
+}
+
+test "fast resize kernels match the scalar convolution at every level" {
+    var buf: [3]*const simd.Kernels = undefined;
+    try checkFastKernels(std.testing.allocator, simd.available(&buf));
 }

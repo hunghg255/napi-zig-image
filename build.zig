@@ -3,6 +3,7 @@ const napi = @import("napi");
 const avif = @import("build/avif.zig");
 const svg = @import("build/svg.zig");
 const jxl = @import("build/jxl.zig");
+const simd_build = @import("build/simd.zig");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -43,6 +44,8 @@ pub fn build(b: *std.Build) void {
     addon.module.linkLibrary(avif_lib);
     addon.module.linkLibrary(svg_lib);
     addon.module.linkLibrary(jxl_lib);
+    // The x86-64-v3 / v4 kernels (build/simd.zig).
+    simd_build.addObjects(b, addon.module, target, optimize);
     // Installs napi-zig-image.node and binding.d.ts into the prefix (zig-out/).
     addon.install(b);
 
@@ -57,6 +60,7 @@ pub fn build(b: *std.Build) void {
     unit.root_module.linkLibrary(avif_lib);
     unit.root_module.linkLibrary(svg_lib);
     unit.root_module.linkLibrary(jxl_lib);
+    simd_build.addObjects(b, unit.root_module, target, optimize);
     const test_step = b.step("test", "Run the Zig unit tests");
     test_step.dependOn(&b.addRunArtifact(unit).step);
 }
