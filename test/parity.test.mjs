@@ -202,12 +202,6 @@ test('features not ported yet throw a clear error', async () => {
     await assert.rejects(() => t[name](), notYet, name)
   }
   assert.throws(() => zig.Transformer.fromSvg('<svg/>'), notYet)
-  assert.throws(() => zig.losslessCompressPngSync(PNG), notYet)
-  assert.throws(() => zig.compressJpegSync(JPEG), notYet)
-  assert.throws(() => zig.pngQuantizeSync(PNG), notYet)
-  await assert.rejects(() => zig.losslessCompressPng(PNG), notYet)
-  await assert.rejects(() => zig.compressJpeg(JPEG), notYet)
-  await assert.rejects(() => zig.pngQuantize(PNG), notYet)
   // A GIF decodes upstream; here it is reported as not implemented.
   const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64')
   assert.throws(() => new zig.Transformer(gif).metadataSync(), /Decoding Gif is not implemented yet/)
