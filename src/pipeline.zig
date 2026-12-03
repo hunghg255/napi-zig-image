@@ -10,6 +10,8 @@ const png = @import("png.zig");
 const exif = @import("exif.zig");
 const ops = @import("ops.zig");
 const resize = @import("resize.zig");
+const avif = @import("avif.zig");
+const formats = @import("formats.zig");
 
 const Image = image.Image;
 const ColorType = image.ColorType;
@@ -171,7 +173,7 @@ pub const Source = struct {
             .png => png.decode(self.bytes, &msg) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
                 error.ImageTooLarge => return self.fail(.init(.InvalidArg, "Decode image failed The image is too large", .{})),
-                error.DecodeFailed => return self.fail(.init(.InvalidArg, "Decode image failed Format error decoding Png: {s}", .{msg.slice()})),
+                error.DecodeFailed => return self.fail(.init(.InvalidArg, "Decode image failed {s}", .{msg.slice()})),
             },
             .jpeg => codecs.jpegDecode(self.bytes, &msg) catch |err| switch (err) {
                 error.OutOfMemory => return error.OutOfMemory,
@@ -179,9 +181,21 @@ pub const Source = struct {
             },
             .webp => codecs.webpDecode(self.bytes) catch
                 return self.fail(.init(.InvalidArg, "Decode image failed Format error decoding WebP: invalid or unsupported WebP data", .{})),
+            .avif => blk: {
+                var code: c_int = 0;
+                break :blk avif.decode(self.bytes, &code) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Avif => return self.fail(.init(.InvalidArg, "Decode avif image failed libavif error: {d}", .{code})),
+                };
+            },
             .heic => return self.fail(notImplemented("Decoding HEIC")),
             .jxl => return self.fail(notImplemented("Decoding JPEG XL")),
-            else => return self.fail(.init(.GenericFailure, "Decoding {s} is not implemented yet in napi-zig-image", .{debugName(fmt)})),
+            // Not among upstream's image-rs features (nor ported here).
+            .gif, .openexr, .farbfeld, .qoi, .svg, .tga => return self.fail(.init(.InvalidArg, "Decode image failed The image format {s} is not supported", .{debugName(fmt)})),
+            .tiff, .bmp, .ico, .pnm, .dds, .hdr => formats.decode(fmt, self.bytes, &msg) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                error.DecodeFailed => return self.fail(.init(.InvalidArg, "Decode image failed {s}", .{msg.slice()})),
+            },
         };
         self.decoded = img;
     }
@@ -404,6 +418,9 @@ pub const EncodeOptions = union(enum) {
     jpeg: u32,
     webp: u32,
     webp_lossless,
+    avif: avif.Config,
+    /// The formats image-rs' `DynamicImage::write_to` encodes upstream.
+    image_rs: formats.Encoder,
     raw,
 };
 
@@ -480,6 +497,30 @@ fn encodeImage(img: Image, options: EncodeOptions, failure: *Failure) error{Fail
             if (lossless) return fail(failure, .GenericFailure, "Encode lossless webp failed, {d}", .{img.data.len});
             // Upstream hands libwebp's null result over as an empty buffer.
             return gpa.alloc(u8, 0) catch oom(failure);
+        },
+        .avif => |config| {
+            // Upstream `encode_avif_inner`: RGBA8 when the source has alpha
+            // in 16 or 32 bits, RGB8 otherwise (La8 / La16 lose their alpha).
+            const target: ColorType = switch (img.color) {
+                .Rgb8, .Rgba8 => img.color,
+                .Rgba16, .Rgba32F => .Rgba8,
+                else => .Rgb8,
+            };
+            var conv: ?Image = null;
+            defer if (conv) |*c| c.deinit();
+            if (img.color != target) conv = image.convert(img, target) catch return oom(failure);
+            var code: c_int = 0;
+            return avif.encode(conv orelse img, config, &code) catch |err| switch (err) {
+                error.OutOfMemory => oom(failure),
+                error.Avif => fail(failure, .InvalidArg, "libavif error: {d}", .{code}),
+            };
+        },
+        .image_rs => |enc| {
+            var msg: codecs.Message = .{};
+            return formats.encode(enc, img, &msg) catch |err| switch (err) {
+                error.OutOfMemory => oom(failure),
+                error.EncodeFailed => fail(failure, .InvalidArg, "Encode to [{s}] error {s}", .{ enc.debugName(), msg.slice() }),
+            };
         },
     }
 }

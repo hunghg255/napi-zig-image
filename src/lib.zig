@@ -14,6 +14,7 @@ const resize_mod = @import("resize.zig");
 const ops = @import("ops.zig");
 const oxipng = @import("oxipng.zig");
 const optimize = @import("optimize.zig");
+const avif_mod = @import("avif.zig");
 
 const Allocator = std.mem.Allocator;
 const Failure = pipeline.Failure;
@@ -445,16 +446,12 @@ pub const Transformer = struct {
         return runEncode(self, .webp_lossless);
     }
 
-    pub fn avif(self: *Transformer, options: ?napi.Value, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-        _ = self;
-        _ = options;
-        return spawnFailure(pipeline.unsupported("AVIF encoding"), signal);
+    pub fn avif(self: *Transformer, env: napi.Env, options: ?AvifConfig, signal: ?napi.AbortSignal) napi.Error!napi.Async(EncodeResult) {
+        return spawnEncode(self, try avifOptions(env, options), signal);
     }
 
-    pub fn avif_sync(self: *Transformer, env: napi.Env, options: ?napi.Value) napi.Error!EncodeResult {
-        _ = self;
-        _ = options;
-        return notImplemented(env, "AVIF encoding");
+    pub fn avif_sync(self: *Transformer, env: napi.Env, options: ?AvifConfig) napi.Error!EncodeResult {
+        return runEncode(self, try avifOptions(env, options));
     }
 
     pub fn heic(self: *Transformer, options: ?napi.Value, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
@@ -488,65 +485,78 @@ pub const Transformer = struct {
     }
 
     pub fn bmp(self: *Transformer, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-        _ = self;
-        return spawnFailure(pipeline.unsupported("BMP encoding"), signal);
+        return spawnEncode(self, .{ .image_rs = .bmp }, signal);
     }
 
-    pub fn bmp_sync(self: *Transformer, env: napi.Env) napi.Error!EncodeResult {
-        _ = self;
-        return notImplemented(env, "BMP encoding");
+    pub fn bmp_sync(self: *Transformer) EncodeResult {
+        return runEncode(self, .{ .image_rs = .bmp });
     }
 
     pub fn ico(self: *Transformer, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-        _ = self;
-        return spawnFailure(pipeline.unsupported("ICO encoding"), signal);
+        return spawnEncode(self, .{ .image_rs = .ico }, signal);
     }
 
-    pub fn ico_sync(self: *Transformer, env: napi.Env) napi.Error!EncodeResult {
-        _ = self;
-        return notImplemented(env, "ICO encoding");
+    pub fn ico_sync(self: *Transformer) EncodeResult {
+        return runEncode(self, .{ .image_rs = .ico });
     }
 
     pub fn tiff(self: *Transformer, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-        _ = self;
-        return spawnFailure(pipeline.unsupported("TIFF encoding"), signal);
+        return spawnEncode(self, .{ .image_rs = .tiff }, signal);
     }
 
-    pub fn tiff_sync(self: *Transformer, env: napi.Env) napi.Error!EncodeResult {
-        _ = self;
-        return notImplemented(env, "TIFF encoding");
+    pub fn tiff_sync(self: *Transformer) EncodeResult {
+        return runEncode(self, .{ .image_rs = .tiff });
     }
 
     pub fn pnm(self: *Transformer, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-        _ = self;
-        return spawnFailure(pipeline.unsupported("PNM encoding"), signal);
+        return spawnEncode(self, .{ .image_rs = .pnm }, signal);
     }
 
-    pub fn pnm_sync(self: *Transformer, env: napi.Env) napi.Error!EncodeResult {
-        _ = self;
-        return notImplemented(env, "PNM encoding");
+    pub fn pnm_sync(self: *Transformer) EncodeResult {
+        return runEncode(self, .{ .image_rs = .pnm });
     }
 
     pub fn tga(self: *Transformer, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-        _ = self;
-        return spawnFailure(pipeline.unsupported("TGA encoding"), signal);
+        return spawnEncode(self, .{ .image_rs = .tga }, signal);
     }
 
-    pub fn tga_sync(self: *Transformer, env: napi.Env) napi.Error!EncodeResult {
-        _ = self;
-        return notImplemented(env, "TGA encoding");
+    pub fn tga_sync(self: *Transformer) EncodeResult {
+        return runEncode(self, .{ .image_rs = .tga });
     }
 
     pub fn farbfeld(self: *Transformer, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-        _ = self;
-        return spawnFailure(pipeline.unsupported("Farbfeld encoding"), signal);
+        return spawnEncode(self, .{ .image_rs = .farbfeld }, signal);
     }
 
-    pub fn farbfeld_sync(self: *Transformer, env: napi.Env) napi.Error!EncodeResult {
-        _ = self;
-        return notImplemented(env, "Farbfeld encoding");
+    pub fn farbfeld_sync(self: *Transformer) EncodeResult {
+        return runEncode(self, .{ .image_rs = .farbfeld });
     }
 };
+
+/// Upstream `AvifConfig`.
+pub const AvifConfig = struct {
+    /// 0-100 scale, 100 is lossless
+    quality: ?u32 = null,
+    /// 0-100 scale
+    alpha_quality: ?u32 = null,
+    /// rav1e preset 1 (slow) 10 (fast but crappy), default is 4
+    speed: ?u32 = null,
+    /// How many threads should be used (0 = match core count)
+    threads: ?u32 = null,
+    /// set to '4:2:0' to use chroma subsampling, default '4:4:4'
+    chroma_subsampling: ?u32 = null,
+};
+
+fn avifOptions(env: napi.Env, options: ?AvifConfig) napi.Error!pipeline.EncodeOptions {
+    const o = options orelse AvifConfig{};
+    return .{ .avif = .{
+        .quality = o.quality orelse 80,
+        .alpha_quality = o.alpha_quality orelse 90,
+        .speed = o.speed orelse 5,
+        .threads = o.threads,
+        .subsampling = try enumArg(avif_mod.Subsampling, env, "ChromaSubsampling", o.chroma_subsampling) orelse .Yuv444,
+    } };
+}
 
 const PngCompression = enum(u32) { Default = 0, Fast = 1, Best = 2 };
 const PngFilter = enum(u32) { NoFilter = 0, Sub = 1, Up = 2, Avg = 3, Paeth = 4, Adaptive = 5 };

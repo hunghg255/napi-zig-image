@@ -29,6 +29,10 @@ const RGBA = new zig.Transformer(PNG).rawPixelsSync()
 const W = 1024
 const H = 681
 const raw = { raw: { width: W, height: H, channels: 4 } }
+// The same image as AVIF (upstream's encoder, default options), TIFF and BMP.
+const AVIF = new napirs.Transformer(PNG).avifSync()
+const TIFF = new napirs.Transformer(PNG).tiffSync()
+const BMP = new napirs.Transformer(PNG).bmpSync()
 
 const cases = {
   'decode PNG': {
@@ -100,6 +104,37 @@ const cases = {
     '@napi-rs/image': () => napirs.compressJpeg(JPEG, { quality: 75 }),
     sharp: () => sharp(JPEG).jpeg({ quality: 75, mozjpeg: true }).toBuffer(),
   },
+  'encode AVIF (default options)': {
+    'napi-zig-image': () => zig.Transformer.fromRgbaPixels(RGBA, W, H).avif(),
+    '@napi-rs/image': () => napirs.Transformer.fromRgbaPixels(RGBA, W, H).avif(),
+    // (sharp's defaults differ: quality 50, 4:2:0, effort 4; these are upstream's.)
+    sharp: () => sharp(RGBA, raw).avif({ quality: 80, chromaSubsampling: '4:4:4', effort: 4 }).toBuffer(),
+  },
+  'decode AVIF': {
+    'napi-zig-image': () => new zig.Transformer(AVIF).rawPixels(),
+    '@napi-rs/image': () => new napirs.Transformer(AVIF).rawPixels(),
+    sharp: () => sharp(AVIF).raw().toBuffer(),
+  },
+  'encode TIFF': {
+    'napi-zig-image': () => zig.Transformer.fromRgbaPixels(RGBA, W, H).tiff(),
+    '@napi-rs/image': () => napirs.Transformer.fromRgbaPixels(RGBA, W, H).tiff(),
+    sharp: () => sharp(RGBA, raw).tiff().toBuffer(),
+  },
+  'decode TIFF': {
+    'napi-zig-image': () => new zig.Transformer(TIFF).rawPixels(),
+    '@napi-rs/image': () => new napirs.Transformer(TIFF).rawPixels(),
+    // (image-rs writes RGBA TIFFs without ExtraSamples, which libtiff warns about.)
+    sharp: () => sharp(TIFF, { failOn: 'none' }).raw().toBuffer(),
+  },
+  // (sharp has no BMP support.)
+  'encode BMP': {
+    'napi-zig-image': () => zig.Transformer.fromRgbaPixels(RGBA, W, H).bmp(),
+    '@napi-rs/image': () => napirs.Transformer.fromRgbaPixels(RGBA, W, H).bmp(),
+  },
+  'decode BMP': {
+    'napi-zig-image': () => new zig.Transformer(BMP).rawPixels(),
+    '@napi-rs/image': () => new napirs.Transformer(BMP).rawPixels(),
+  },
 }
 
 async function measure(fn) {
@@ -118,8 +153,8 @@ async function measure(fn) {
 }
 
 const results = []
-// BENCH_FILTER=regex runs only the matching cases.
-const only = process.env.BENCH_FILTER ? new RegExp(process.env.BENCH_FILTER) : null
+// BENCH_FILTER=regex runs only the matching cases (case-insensitive).
+const only = process.env.BENCH_FILTER && new RegExp(process.env.BENCH_FILTER, 'i')
 for (const [name, libs] of Object.entries(cases)) {
   if (only && !only.test(name)) continue
   const row = { case: name }

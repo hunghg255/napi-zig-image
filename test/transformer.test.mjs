@@ -59,7 +59,12 @@ test('should be able to encode into webp', async () => {
   await assert.doesNotReject(() => decoder.webp(75))
 })
 
-test('should be able to decode from avif', { todo: 'AVIF (libavif + aom/dav1d) is not ported yet' })
+test('should be able to decode from avif', async () => {
+  const decoder = new Transformer(PNG)
+  const AVIF = await decoder.avif({ speed: 10, threads: 1 })
+  const avifDecoder = new Transformer(AVIF)
+  await assert.doesNotReject(() => avifDecoder.png())
+})
 
 test('should be able to decode from webp', async () => {
   const decoder = new Transformer(PNG)

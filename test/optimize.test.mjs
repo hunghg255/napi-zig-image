@@ -141,5 +141,10 @@ test('should be able to lossless encode webp from jpeg', () => {
   assert.doesNotThrow(() => new Transformer(JPEG).webpLosslessSync())
 })
 
-todo('should be able to encode avif from png', 'AVIF is not ported yet')
-todo('should be able to encode avif from jpeg', 'AVIF is not ported yet')
+test('should be able to encode avif from png', () => {
+  assert.ok(new Transformer(PNG).avifSync({ speed: 10, threads: 1 }).length < PNG.length)
+})
+
+test('should be able to encode avif from jpeg', () => {
+  assert.ok(new Transformer(JPEG).avifSync({ speed: 10, threads: 1 }).length < JPEG.length)
+})

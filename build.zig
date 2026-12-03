@@ -1,5 +1,6 @@
 const std = @import("std");
 const napi = @import("napi");
+const avif = @import("build/avif.zig");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -13,9 +14,11 @@ pub fn build(b: *std.Build) void {
     const c_optimize = b.option(std.builtin.OptimizeMode, "c-optimize", "Optimize mode of the vendored C libraries (default: ReleaseFast)") orelse .fast;
     // mozjpeg's x86 SIMD is NASM assembly: built when `nasm` is found (or
     // forced off). Without it the JPEG codec still works, about 2-4x slower.
-    const jpeg_simd = b.option(bool, "jpeg-simd", "Build mozjpeg's SIMD extensions (x86-64: needs nasm)");
+    const jpeg_simd = b.option(bool, "jpeg-simd", "Build the x86-64 NASM SIMD of mozjpeg and libaom (needs nasm)");
 
     const codecs = deps.addCodecs(b, target, c_optimize, jpeg_simd);
+    // libavif + libaom (build/avif.zig).
+    const avif_lib = avif.addLibrary(b, target, c_optimize, jpeg_simd);
 
     const addon = napi.addAddon(b, .{
         .name = "napi-zig-image",
@@ -31,6 +34,7 @@ pub fn build(b: *std.Build) void {
         .dts = "binding.d.ts",
     });
     addon.module.linkLibrary(codecs);
+    addon.module.linkLibrary(avif_lib);
     // Installs napi-zig-image.node and binding.d.ts into the prefix (zig-out/).
     addon.install(b);
 
@@ -42,6 +46,7 @@ pub fn build(b: *std.Build) void {
         .link_libc = true,
     }) });
     unit.root_module.linkLibrary(codecs);
+    unit.root_module.linkLibrary(avif_lib);
     const test_step = b.step("test", "Run the Zig unit tests");
     test_step.dependOn(&b.addRunArtifact(unit).step);
 }
