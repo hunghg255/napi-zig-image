@@ -19,6 +19,7 @@ test {
     _ = @import("formats.zig");
     _ = @import("jxl.zig");
     _ = @import("jxl_hdr.zig");
+    _ = @import("heic.zig");
 }
 
 // Runs every pixel operation on every color type: instantiates all the

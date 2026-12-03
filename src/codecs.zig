@@ -69,7 +69,7 @@ pub const Format = enum {
 /// Same signatures, in the same order, as image-rs 0.25 `guess_format`,
 /// plus HEIC and JPEG XL, which upstream sniffs before it.
 pub fn guessFormat(buf: []const u8) ?Format {
-    if (isHeic(buf)) return .heic;
+    if (@import("heic.zig").isHeic(buf)) return .heic;
     if (isJxl(buf)) return .jxl;
     const magic = [_]struct { []const u8, Format }{
         .{ "\x89PNG\r\n\x1a\n", .png },
@@ -95,27 +95,6 @@ pub fn guessFormat(buf: []const u8) ?Format {
     // PNM: P1..P7.
     if (buf.len >= 2 and buf[0] == 'P' and buf[1] >= '1' and buf[1] <= '7') return .pnm;
     return null;
-}
-
-fn isHeic(buf: []const u8) bool {
-    if (buf.len < 12 or !std.mem.eql(u8, buf[4..8], "ftyp")) return false;
-    const brands = [_][]const u8{ "heic", "heix", "hevc", "hevx", "heim", "heis", "mif1" };
-    const major = buf[8..12];
-    for (brands[0 .. brands.len - 1]) |b| if (std.mem.eql(u8, major, b)) return true;
-    // `mif1` files that are not AVIF (no `avif` compatible brand).
-    if (std.mem.eql(u8, major, "mif1")) {
-        const size = std.mem.readInt(u32, buf[0..4], .big);
-        const end = @min(buf.len, size);
-        var i: usize = 16;
-        while (i + 4 <= end) : (i += 4) {
-            if (std.mem.eql(u8, buf[i..][0..4], "avif")) return false;
-        }
-        i = 16;
-        while (i + 4 <= end) : (i += 4) {
-            if (std.mem.eql(u8, buf[i..][0..4], "heic")) return true;
-        }
-    }
-    return false;
 }
 
 fn isJxl(buf: []const u8) bool {

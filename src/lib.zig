@@ -454,16 +454,14 @@ pub const Transformer = struct {
         return runEncode(self, try avifOptions(env, options));
     }
 
-    pub fn heic(self: *Transformer, options: ?napi.Value, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-        _ = self;
-        _ = options;
-        return spawnFailure(pipeline.unsupported("HEIC encoding"), signal);
+    /// Encode to HEIC via the OS-native HEVC encoder — Apple ImageIO on macOS, the Windows Imaging
+    /// Component on Windows. Rejected on other platforms.
+    pub fn heic(self: *Transformer, options: ?HeicConfig, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
+        return spawnEncode(self, heicOptions(options), signal);
     }
 
-    pub fn heic_sync(self: *Transformer, env: napi.Env, options: ?napi.Value) napi.Error!EncodeResult {
-        _ = self;
-        _ = options;
-        return notImplemented(env, "HEIC encoding");
+    pub fn heic_sync(self: *Transformer, options: ?HeicConfig) EncodeResult {
+        return runEncode(self, heicOptions(options));
     }
 
     pub fn png(self: *Transformer, env: napi.Env, options: ?PngEncodeOptions, signal: ?napi.AbortSignal) napi.Error!napi.Async(EncodeResult) {
@@ -556,6 +554,20 @@ fn avifOptions(env: napi.Env, options: ?AvifConfig) napi.Error!pipeline.EncodeOp
         .threads = o.threads,
         .subsampling = try enumArg(avif_mod.Subsampling, env, "ChromaSubsampling", o.chroma_subsampling) orelse .Yuv444,
     } };
+}
+
+/// Upstream `HeicConfig`.
+pub const HeicConfig = struct {
+    /// Lossy quality 0-100 (default 80).
+    quality: ?u32 = null,
+    /// Output bit depth, 8 or 10.
+    bit_depth: ?u32 = null,
+};
+
+fn heicOptions(options: ?HeicConfig) pipeline.EncodeOptions {
+    const o = options orelse HeicConfig{};
+    // Upstream's `bit_depth` is an `Option<u8>`: napi-rs truncates.
+    return .{ .heic = .{ .quality = o.quality, .bit_depth = if (o.bit_depth) |d| @as(u8, @truncate(d)) else null } };
 }
 
 const PngCompression = enum(u32) { Default = 0, Fast = 1, Best = 2 };
