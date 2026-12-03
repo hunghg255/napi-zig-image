@@ -462,9 +462,9 @@ const Moments = struct {
         m.n += w;
         const c = unpack(e.color);
         const a: i128 = c[3];
-        m.s[0] += w * @divTrunc(@as(i128, c[0]) * a, 255);
-        m.s[1] += w * @divTrunc(@as(i128, c[1]) * a, 255);
-        m.s[2] += w * @divTrunc(@as(i128, c[2]) * a, 255);
+        m.s[0] += w * ((@as(u32, c[0]) * c[3]) / 255);
+        m.s[1] += w * ((@as(u32, c[1]) * c[3]) / 255);
+        m.s[2] += w * ((@as(u32, c[2]) * c[3]) / 255);
         m.s[3] += w * a;
     }
 
@@ -609,12 +609,41 @@ fn medianCut(arena: Allocator, gpa: Allocator, entries: []const ColorCount, max_
     return out.items;
 }
 
+/// 128-bit division without compiler_rt: a call to `__udivti3` & co.
+/// pulls compiler_rt's weak libm replacements (musl's `sinf`, `exp`...)
+/// into the addon, where they win over glibc's and change the float
+/// results of unrelated code (the resize kernels) by an ulp.
+fn udiv(n: u128, d: u128) u128 {
+    std.debug.assert(d != 0);
+    if (n >> 64 == 0 and d >> 64 == 0) return @as(u64, @intCast(n)) / @as(u64, @intCast(d));
+    if (n < d) return 0;
+    var shift: u7 = @intCast(@clz(d) - @clz(n));
+    var dd = d << shift;
+    var rem = n;
+    var q: u128 = 0;
+    while (true) {
+        if (rem >= dd) {
+            rem -= dd;
+            q |= @as(u128, 1) << shift;
+        }
+        if (shift == 0) return q;
+        shift -= 1;
+        dd >>= 1;
+    }
+}
+
+/// Truncating signed division, `d` > 0.
+fn sdiv(n: i128, d: i128) i128 {
+    const q: i128 = @intCast(udiv(@abs(n), @intCast(d)));
+    return if (n < 0) -q else q;
+}
+
 inline fn idivRound(n: i128, d: i128) i128 {
-    return if (n >= 0) @divTrunc(n + @divTrunc(d, 2), d) else -@divTrunc(-n + @divTrunc(d, 2), d);
+    return if (n >= 0) sdiv(n + @divTrunc(d, 2), d) else -sdiv(-n + @divTrunc(d, 2), d);
 }
 
 inline fn wardMergeCost(ni: u128, nj: u128, d: u128) u128 {
-    return ni * nj * d / (ni + nj);
+    return udiv(ni * nj * d, ni + nj);
 }
 
 fn labMean(sl: i128, sa: i128, sb: i128, n: i128) [3]u8 {
@@ -802,7 +831,7 @@ const Refiner = struct {
                         };
                     } else {
                         lcg = lcg *% 6364136223846793005 +% 1442695040888963407;
-                        const rnd = @as(u128, lcg) % total;
+                        const rnd = @as(u128, lcg) - udiv(lcg, total) * total;
                         var cum: u128 = 0;
                         for (md, 0..) |d, i| {
                             cum += @as(u128, entries[i].count) * d;
@@ -873,10 +902,10 @@ const Refiner = struct {
             const ns: i128 = acc.wn[s];
             const nsu: u128 = acc.wn[s];
             const chan_sse = [4]i128{
-                @divTrunc(acc.sl2[s] * ns - acc.sl[s] * acc.sl[s], ns),
-                @divTrunc(acc.sca2[s] * ns - acc.sca[s] * acc.sca[s], ns),
-                @divTrunc(acc.scb2[s] * ns - acc.scb[s] * acc.scb[s], ns),
-                @as(i128, @intCast((acc.sal2[s] * nsu - @as(u128, acc.sal[s]) * acc.sal[s]) / nsu)) * alpha_weight_lab,
+                sdiv(acc.sl2[s] * ns - acc.sl[s] * acc.sl[s], ns),
+                sdiv(acc.sca2[s] * ns - acc.sca[s] * acc.sca[s], ns),
+                sdiv(acc.scb2[s] * ns - acc.scb[s] * acc.scb[s], ns),
+                @as(i128, @intCast(udiv(acc.sal2[s] * nsu - @as(u128, acc.sal[s]) * acc.sal[s], nsu))) * alpha_weight_lab,
             };
             var ch: usize = 0;
             for (1..4) |c| if (chan_sse[c] > chan_sse[ch]) {
@@ -1412,7 +1441,7 @@ pub fn quantize(gpa: Allocator, px: []const Rgba, width: usize, height: usize, c
     var split_entries: ?[]ColorCount = null;
     if (cluster_total > cap) {
         const capped = try arena.dupe(ColorCount, cluster);
-        for (capped) |*e| e.count = @intCast(@max(@as(u128, e.count) * cap / cluster_total, 1));
+        for (capped) |*e| e.count = @intCast(@max(udiv(@as(u128, e.count) * cap, cluster_total), 1));
         split_entries = capped;
     }
     const input: PassInput = .{
@@ -1457,6 +1486,20 @@ fn testPixels(alloc: Allocator, w: usize, h: usize, alpha: bool) ![]Rgba {
         };
     };
     return px;
+}
+
+test "quantize: 128-bit division" {
+    var prng = std.Random.DefaultPrng.init(9);
+    const rnd = prng.random();
+    for (0..10000) |i| {
+        const n: u128 = rnd.int(u128) >> @intCast(rnd.uintLessThan(u8, 128));
+        var d: u128 = rnd.int(u128) >> @intCast(rnd.uintLessThan(u8, 128));
+        if (d == 0) d = 1;
+        try testing.expectEqual(n / d, udiv(n, d));
+        const sn: i128 = if (i % 2 == 0) @intCast(n >> 1) else -@as(i128, @intCast(n >> 1));
+        const sd: i128 = @intCast(@max(d >> 1, 1));
+        try testing.expectEqual(@divTrunc(sn, sd), sdiv(sn, sd));
+    }
 }
 
 test "quantize: few colors are kept exactly" {
