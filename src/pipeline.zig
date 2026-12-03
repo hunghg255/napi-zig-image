@@ -112,8 +112,13 @@ pub const Source = struct {
     /// An already decoded RGBA8 image (`fromRgbaPixels`): format "png",
     /// EXIF considered parsed.
     pub fn fromImage(img: Image) !*Source {
+        return fromImageAs(img, .png);
+    }
+
+    /// An already decoded image reported as `format` (`fromSvg`: "svg").
+    pub fn fromImageAs(img: Image, format: Format) !*Source {
         const self = try gpa.create(Source);
-        self.* = .{ .bytes = &.{}, .decoded = img, .format = .png, .exif_parsed = true };
+        self.* = .{ .bytes = &.{}, .decoded = img, .format = format, .exif_parsed = true };
         return self;
     }
 

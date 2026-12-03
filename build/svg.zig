@@ -1,0 +1,47 @@
+//! Builds lunasvg (C++17) and plutovg (C11), the SVG renderer behind
+//! `Transformer.fromSvg`, as a static library with Zig's C/C++ compiler.
+//! Used by `build.zig`. No exceptions and no RTTI (lunasvg uses neither),
+//! which keeps the libc++ that gets linked in small.
+
+const std = @import("std");
+
+const common: []const []const u8 = &.{ "-fno-sanitize=undefined", "-Wno-everything" };
+
+pub fn addLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
+    const lib = b.addLibrary(.{
+        .linkage = .static,
+        .name = "svg",
+        .root_module = b.createModule(.{
+            .target = target,
+            .optimize = optimize,
+            .link_libc = true,
+            .link_libcpp = true,
+            .pic = true,
+        }),
+    });
+    const m = lib.root_module;
+    m.addCMacro("PLUTOVG_BUILD_STATIC", "1");
+    m.addCMacro("LUNASVG_BUILD_STATIC", "1");
+    m.addIncludePath(b.path("deps/plutovg/include"));
+    m.addIncludePath(b.path("deps/lunasvg/include"));
+    m.addIncludePath(b.path("deps/lunasvg/source"));
+    m.addCSourceFiles(.{ .root = b.path("deps/plutovg/source"), .files = &plutovg_files, .flags = common ++ &[_][]const u8{"-std=gnu11"} });
+    const cxx = common ++ &[_][]const u8{ "-std=c++17", "-fno-exceptions", "-fno-rtti" };
+    m.addCSourceFiles(.{ .root = b.path("deps/lunasvg/source"), .files = &lunasvg_files, .flags = cxx });
+    m.addCSourceFiles(.{ .root = b.path("src/c"), .files = &.{"svg.cpp"}, .flags = cxx });
+    // svgz: libdeflate's gzip wrapper (its deflate core is in the codecs library).
+    m.addIncludePath(b.path("deps/libdeflate"));
+    m.addCSourceFiles(.{ .root = b.path("deps/libdeflate/lib"), .files = &.{"gzip_decompress.c"}, .flags = common });
+    return lib;
+}
+
+const plutovg_files = [_][]const u8{
+    "plutovg-blend.c",     "plutovg-canvas.c",  "plutovg-font.c",  "plutovg-ft-math.c", "plutovg-ft-raster.c",
+    "plutovg-ft-stroker.c", "plutovg-matrix.c", "plutovg-paint.c", "plutovg-path.c",    "plutovg-rasterize.c",
+    "plutovg-surface.c",
+};
+
+const lunasvg_files = [_][]const u8{
+    "graphics.cpp",          "lunasvg.cpp",       "svgelement.cpp",     "svggeometryelement.cpp", "svglayoutstate.cpp",
+    "svgpaintelement.cpp",   "svgparser.cpp",     "svgproperty.cpp",    "svgrenderstate.cpp",     "svgtextelement.cpp",
+};

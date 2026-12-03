@@ -15,6 +15,7 @@ const ops = @import("ops.zig");
 const oxipng = @import("oxipng.zig");
 const optimize = @import("optimize.zig");
 const avif_mod = @import("avif.zig");
+const svg = @import("svg.zig");
 
 const Allocator = std.mem.Allocator;
 const Failure = pipeline.Failure;
@@ -67,6 +68,52 @@ fn throwFormatted(env: napi.Env, comptime fmt: []const u8, args: anytype) error{
 
 fn throwFailure(env: napi.Env, failure: *Failure) error{PendingException} {
     return env.throwMessage(.@"error", @tagName(failure.code), failure.message().ptr);
+}
+
+/// `fromSvg`'s input: napi-rs `Either<String, &[u8]>` (a string, or a
+/// `Uint8Array` / `Buffer`; the bytes are borrowed for the call).
+fn svgInput(env: napi.Env, arena: Allocator, input: napi.Value) napi.Error![]const u8 {
+    if (try input.typeOf() == .string) return input.as([]const u8, arena);
+    var is_typed = false;
+    try env.check(napi.c.napi_is_typedarray(env.raw, input.raw, &is_typed));
+    if (is_typed) {
+        var kind: napi.c.napi_typedarray_type = undefined;
+        var len: usize = 0;
+        var ptr: ?*anyopaque = null;
+        try env.check(napi.c.napi_get_typedarray_info(env.raw, input.raw, &kind, &len, &ptr, null, null));
+        if (kind == .uint8_array) return if (len == 0 or ptr == null) &.{} else @as([*]const u8, @ptrCast(ptr.?))[0..len];
+    }
+    return env.throwMessage(.@"error", "InvalidArg", "Value is none of these types `String`, `TypedArray<u8>`, ");
+}
+
+/// napi-rs' error for an argument that should be a string
+/// (`check_status_and_type!`): code `StringExpected`, and the value
+/// described as napi-rs does.
+fn throwStringExpected(env: napi.Env, arena: Allocator, value: napi.Value) napi.Error {
+    const t = try value.typeOf();
+    const desc: []const u8 = switch (t) {
+        .boolean, .number => blk: {
+            var str: napi.c.napi_value = null;
+            try env.check(napi.c.napi_coerce_to_string(env.raw, value.raw, &str));
+            const text = try (napi.Value{ .env = env, .raw = str }).as([]const u8, arena);
+            break :blk try std.fmt.allocPrint(arena, "{s} {s} ", .{ if (t == .boolean) "Boolean" else "Number", text });
+        },
+        .object => blk: {
+            const json = try (napi.Value{ .env = env, .raw = try env.getGlobal() }).get("JSON");
+            const text = try (try json.get("stringify")).call(json, .{value});
+            break :blk try std.fmt.allocPrint(arena, "Object {s}", .{try text.as([]const u8, arena)});
+        },
+        .function => blk: {
+            const name = try (try value.get("name")).as([]const u8, arena);
+            break :blk try std.fmt.allocPrint(arena, "function {s}(..) ", .{if (name.len == 0) "anonymous" else name});
+        },
+        .symbol => "Symbol",
+        .external => "External",
+        // (napi-rs is built without `napi6` upstream: a BigInt is `Unknown`.)
+        else => "Unknown",
+    };
+    const msg = try std.fmt.allocPrintSentinel(arena, "Failed to convert JavaScript value `{s}` into rust type `String`", .{desc}, 0);
+    return env.throwMessage(.@"error", "StringExpected", msg.ptr);
 }
 
 fn notImplemented(env: napi.Env, comptime what: []const u8) error{PendingException} {
@@ -230,10 +277,21 @@ pub const Transformer = struct {
     }
 
     /// Support CSS3 color, e.g. rgba(255, 255, 255, .8)
-    pub fn from_svg(env: napi.Env, input: napi.Value, background: ?napi.Value) napi.Error!Transformer {
-        _ = input;
-        _ = background;
-        return notImplemented(env, "SVG rendering (Transformer.fromSvg)");
+    pub fn from_svg(env: napi.Env, arena: Allocator, input: napi.Value, background: ?napi.Value) napi.Error!Transformer {
+        const data = try svgInput(env, arena, input);
+        var bg: ?[]const u8 = null;
+        if (background) |b| switch (try b.typeOf()) {
+            .undefined, .null => {},
+            .string => bg = try b.as([]const u8, arena),
+            else => return throwStringExpected(env, arena, b),
+        };
+        var failure: Failure = .{};
+        var img = svg.render(data, bg, &failure) catch return throwFailure(env, &failure);
+        const source = pipeline.Source.fromImageAs(img, .svg) catch {
+            img.deinit();
+            return error.OutOfMemory;
+        };
+        return .{ ._source = source, ._args = .{} };
     }
 
     pub fn from_rgba_pixels(env: napi.Env, input: napi.TypedArray(u8), width: u32, height: u32) napi.Error!Transformer {

@@ -1,6 +1,7 @@
 const std = @import("std");
 const napi = @import("napi");
 const avif = @import("build/avif.zig");
+const svg = @import("build/svg.zig");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -19,6 +20,8 @@ pub fn build(b: *std.Build) void {
     const codecs = deps.addCodecs(b, target, c_optimize, jpeg_simd);
     // libavif + libaom (build/avif.zig).
     const avif_lib = avif.addLibrary(b, target, c_optimize, jpeg_simd);
+    // lunasvg + plutovg (build/svg.zig).
+    const svg_lib = svg.addLibrary(b, target, c_optimize);
 
     const addon = napi.addAddon(b, .{
         .name = "napi-zig-image",
@@ -35,6 +38,7 @@ pub fn build(b: *std.Build) void {
     });
     addon.module.linkLibrary(codecs);
     addon.module.linkLibrary(avif_lib);
+    addon.module.linkLibrary(svg_lib);
     // Installs napi-zig-image.node and binding.d.ts into the prefix (zig-out/).
     addon.install(b);
 
@@ -47,6 +51,7 @@ pub fn build(b: *std.Build) void {
     }) });
     unit.root_module.linkLibrary(codecs);
     unit.root_module.linkLibrary(avif_lib);
+    unit.root_module.linkLibrary(svg_lib);
     const test_step = b.step("test", "Run the Zig unit tests");
     test_step.dependOn(&b.addRunArtifact(unit).step);
 }
