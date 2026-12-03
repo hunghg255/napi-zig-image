@@ -3,10 +3,12 @@
 // PNG and a 1024x678 RGB JPEG. "resize" and "encode" start from raw pixels
 // (`fromRgbaPixels` / sharp's raw input) so the decode is not timed again.
 //
-//   node bench/micro.mjs     (BENCH_TIME=ms per measurement, default 2000)
+//   node bench/micro.mjs     (BENCH_TIME=ms per measurement, default 2000,
+//                             BENCH_FILTER=regex to run some cases only)
 //
 // sharp runs with sharp.concurrency(1) (one libvips thread per
-// operation) so that every library uses one core per operation.
+// operation) so that every library uses one core per operation, except
+// for the optimizers (see the comment above their cases).
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -69,6 +71,35 @@ const cases = {
     '@napi-rs/image': () => napirs.Transformer.fromRgbaPixels(RGBA, W, H).webpLossless(),
     sharp: () => sharp(RGBA, raw).webp({ lossless: true }).toBuffer(),
   },
+  // The standalone optimizers. losslessCompressPng and pngQuantize use
+  // several threads on both sides (oxipng's filter trials, the quantizer's
+  // k-means); sharp's rows are its nearest equivalents on one thread: a
+  // zlib level 9 re-encode with adaptive filtering, libimagequant, and a
+  // lossy mozjpeg re-encode (sharp has no lossless JPEG transcode).
+  'losslessCompressPng': {
+    'napi-zig-image': () => zig.losslessCompressPng(PNG),
+    '@napi-rs/image': () => napirs.losslessCompressPng(PNG),
+    sharp: () => sharp(PNG).png({ compressionLevel: 9, adaptiveFiltering: true }).toBuffer(),
+  },
+  'pngQuantize (defaults)': {
+    'napi-zig-image': () => zig.pngQuantize(PNG),
+    '@napi-rs/image': () => napirs.pngQuantize(PNG),
+    sharp: () => sharp(PNG).png({ palette: true }).toBuffer(),
+  },
+  'pngQuantize maxQuality 75': {
+    'napi-zig-image': () => zig.pngQuantize(PNG, { maxQuality: 75 }),
+    '@napi-rs/image': () => napirs.pngQuantize(PNG, { maxQuality: 75 }),
+    sharp: () => sharp(PNG).png({ palette: true, quality: 75 }).toBuffer(),
+  },
+  'compressJpeg (lossless)': {
+    'napi-zig-image': () => zig.compressJpeg(JPEG),
+    '@napi-rs/image': () => napirs.compressJpeg(JPEG),
+  },
+  'compressJpeg quality 75': {
+    'napi-zig-image': () => zig.compressJpeg(JPEG, { quality: 75 }),
+    '@napi-rs/image': () => napirs.compressJpeg(JPEG, { quality: 75 }),
+    sharp: () => sharp(JPEG).jpeg({ quality: 75, mozjpeg: true }).toBuffer(),
+  },
 }
 
 async function measure(fn) {
@@ -87,7 +118,10 @@ async function measure(fn) {
 }
 
 const results = []
+// BENCH_FILTER=regex runs only the matching cases.
+const only = process.env.BENCH_FILTER ? new RegExp(process.env.BENCH_FILTER) : null
 for (const [name, libs] of Object.entries(cases)) {
+  if (only && !only.test(name)) continue
   const row = { case: name }
   for (const [lib, fn] of Object.entries(libs)) {
     const r = await measure(fn)

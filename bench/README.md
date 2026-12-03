@@ -14,7 +14,7 @@ Two scripts, both comparing against `@napi-rs/image@1.16.0` and `sharp`:
 ```sh
 npm run build        # or: npx napi-zig build --target linux-x64-gnu (portable)
 node bench/bench.mjs # BENCH_DURATION=ms per library (default 10000), BENCH_JSON=out.json
-node bench/micro.mjs # BENCH_TIME=ms per measurement (default 2000)
+node bench/micro.mjs # BENCH_TIME=ms per measurement (default 2000), BENCH_FILTER=regex
 ```
 
 ## Results
@@ -52,6 +52,23 @@ Inputs are `test/fixtures/un-optimized.png` (1024x681 RGBA) and
 | encode WebP q90 | 77.32 ms | **71.61 ms** | 81.95 ms | 150666 B (all) |
 | encode WebP lossless | 272.28 ms | **265.69 ms** | 342.87 ms | 689076 / 689076 / 689410 B |
 
+### Optimizers (`micro.mjs`, `BENCH_TIME=1500`, median)
+
+Same inputs. `losslessCompressPng` and `pngQuantize` use several threads on
+both napi-zig-image and `@napi-rs/image` (oxipng's filter trials, the
+quantizer's sharded passes). sharp's rows are its nearest one-thread
+equivalents: a zlib level 9 re-encode with adaptive filtering, libimagequant
+(`palette: true`), and a lossy mozjpeg re-encode. sharp has no lossless JPEG
+transcode.
+
+| Operation | napi-zig-image | @napi-rs/image | sharp | Output size (zig / rs / sharp) |
+| --- | ---: | ---: | ---: | --- |
+| `losslessCompressPng` | 359.81 ms | 454.63 ms | **338.56 ms** | 893539 / 893539 / 1024318 B |
+| `pngQuantize` (defaults) | 1387.09 ms | 1374.63 ms | **774.22 ms** | 288650 / 288650 / 314832 B |
+| `pngQuantize` `maxQuality: 75` | 1087.42 ms | 1246.12 ms | **792.44 ms** | 262547 / 262547 / 315675 B |
+| `compressJpeg` (lossless) | 67.80 ms | **64.30 ms** | | 186301 / 186301 B |
+| `compressJpeg` `quality: 75` | 54.08 ms | **22.42 ms** | 77.34 ms | 65613 / 102088 / 65603 B |
+
 ### Notes
 
 - **JPEG encode**: upstream encodes with image-rs' pure-Rust baseline
@@ -71,3 +88,18 @@ Inputs are `test/fixtures/un-optimized.png` (1024x681 RGBA) and
   one run). Runtime CPU dispatch is on the TODO list.
 - **resize** (image-rs' filter path) is byte-identical to upstream and is
   faster thanks to the vectorised vertical pass.
+- **losslessCompressPng** is a port of oxipng 10.2.1 on libdeflate, as
+  upstream uses. Its output is byte-identical to upstream for every option
+  set in the parity tests.
+- **pngQuantize** is a port of upstream's own quantizer (OkLab median cut,
+  k-means, split/merge refinement, dithered remap) and its output is
+  byte-identical. Upstream picks AVX2 or AVX-512 kernels at run time; the
+  portable build here has SSE2 only. A host build (`npm run build`) is
+  faster than upstream (about 1090 ms against 1260 ms in one run of the
+  defaults row).
+- **compressJpeg** without a quality (or with quality 100) is the same
+  mozjpeg lossless transcode as upstream, with byte-identical output. With a
+  quality below 100, upstream re-encodes with image-rs' baseline encoder;
+  this port uses mozjpeg with its default (maximum compression) profile, with
+  trellis quantisation. It is slower but its output is about 36% smaller at
+  quality 75 and close to sharp's mozjpeg output.
