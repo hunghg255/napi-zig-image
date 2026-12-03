@@ -17,7 +17,8 @@ const webp = await new Transformer(input)
   .webp(75)
 ```
 
-Status: **phase 1** (foundation: PNG, JPEG, WebP and every pixel operation).
+Status: **phase 2** (phase 1: PNG, JPEG, WebP and every pixel operation;
+phase 2: AVIF and the image-rs formats).
 
 ## What is implemented
 
@@ -30,6 +31,10 @@ Status: **phase 1** (foundation: PNG, JPEG, WebP and every pixel operation).
 | Encode PNG (`png({ compressionType, filterType })`) | Zig codec + libdeflate |
 | Encode JPEG (`jpeg(quality)`) | mozjpeg |
 | Encode WebP (`webp(quality)`, `webpLossless()`) | libwebp |
+| Encode and decode AVIF (`avif(AvifConfig)`) | libavif + libaom (encoder and decoder) |
+| Decode TIFF (strips, tiles, planar; none / LZW / PackBits / Deflate; predictors; gray 1/8/16, RGB(A) 8/16/32F, CMYK) | Zig port of the `tiff` crate (`src/formats/tiff.zig`) |
+| Decode BMP (1-32 bits, bitfields, RLE4/8), ICO (PNG and BMP entries), PNM (P1-P7), DDS (DXT1/3/5), Radiance HDR | Zig ports of image-rs' codecs (`src/formats/`) |
+| Encode BMP, ICO, TIFF, PNM (PAM), TGA (`bmp()`, `ico()`, `tiff()`, `pnm()`, `tga()`) | Zig, byte-identical to upstream (ICO: same header, see below) |
 | `rawPixels()`, `Transformer.fromRgbaPixels()` | yes |
 | `metadata()`, `rotate()`, `grayscale()`, `invert()`, `adjustContrast()`, `brighten()`, `huerotate()`, `opacity()`, `crop()` | yes, in Zig with `@Vector` |
 | `resize()` (image-rs filters, `ResizeFit`) | yes, byte-identical to upstream |
@@ -44,10 +49,8 @@ Status: **phase 1** (foundation: PNG, JPEG, WebP and every pixel operation).
 Each of these exists in the API and throws or rejects with a clear
 "not implemented yet" error.
 
-- [ ] **AVIF**: `avif()`/`avifSync()` and AVIF decoding (libavif with aom or dav1d)
 - [ ] **HEIC**: `heic()`/`heicSync()` and decoding (ImageIO on macOS, WIC on Windows)
-- [ ] **TIFF, BMP, ICO, PNM, TGA, Farbfeld** encoders (`tiff()`, `bmp()`, `ico()`, `pnm()`, `tga()`, `farbfeld()` and `*Sync`)
-- [ ] Decoding GIF, TIFF, BMP, ICO, PNM, TGA, DDS, HDR, OpenEXR, Farbfeld, QOI
+- [ ] TIFF with JPEG or CCITT Group 4 compression (upstream: zune-jpeg / fax34)
 - [ ] **SVG**: `Transformer.fromSvg()` (resvg)
 - [ ] **JPEG XL** decoding
 - [ ] `losslessCompressPng()` / `losslessCompressPngSync()` (oxipng)
@@ -70,12 +73,26 @@ The upstream tests for these features are in `test/todo.test.mjs` as `todo`.
   upstream byte for byte (`unsharpen` within 1 level). Upstream quirks are
   replicated on purpose: fast_image_resize's double alpha premultiply, and
   `ResizeFit.Cover` cropping right/bottom.
-- The binary is 1.3-2.4 MB per target (upstream: about 22 MB).
+- **AVIF** is encoded and decoded with libaom 3.15 and libavif 1.4 (upstream:
+  libaom 3.11 for encoding, dav1d for decoding, libavif 1.0). Decoding is
+  bit-exact (both are conforming AV1 decoders); encoded files differ by a
+  few bytes.
+- **ICO** entries are PNG, as upstream, but encoded with this port's PNG
+  encoder (fast settings), so the payload is not byte-identical; the header
+  and the decoded pixels are the same.
+- **Formats upstream does not decode** (GIF, OpenEXR, Farbfeld, QOI, and
+  TGA, which image-rs never detects) fail with upstream's message, and
+  `farbfeld()` fails as upstream's does. TIFF with JPEG or Group 4
+  compression fails as an unsupported compression (upstream decodes it).
+- **PNG decoding** does not check chunk CRCs (the png crate rejects a
+  critical chunk with a bad CRC).
+- The binary is 6.9-9.8 MB per target (upstream: about 22 MB); libaom (AV1
+  encoder and decoder with its SIMD) is about 5.5-7.8 MB of it.
 
 ## Building
 
 Requirements: Zig 0.17.1, Node.js >= 22, and `nasm` on x86-64 for mozjpeg's
-SIMD (without it the build falls back to the C code paths).
+and libaom's SIMD (without it the build falls back to the C code paths).
 
 ```sh
 npm ci
@@ -86,7 +103,7 @@ npm run test:zig     # Zig unit tests (zig build test)
 npm run bench        # see bench/README.md
 ```
 
-The C libraries (libdeflate, mozjpeg, libwebp) are vendored in `deps/` with
+The C libraries (libdeflate, mozjpeg, libwebp, libaom, libavif) are vendored in `deps/` with
 their licenses and upstream commits (see `deps/README.md`). `build.zig`
 compiles them with Zig's C compiler, so there is no CMake and no system
 library dependency.
@@ -95,7 +112,11 @@ library dependency.
 
 - `test/transformer.test.mjs`: upstream's `transformer.spec.mjs`, ported to
   `node:test`.
-- `test/optimize.test.mjs`: the WebP parts of upstream's `optimize.spec.mjs`.
+- `test/optimize.test.mjs`: the WebP and AVIF parts of upstream's `optimize.spec.mjs`.
+- `test/formats.test.mjs`: AVIF, TIFF, BMP, ICO, PNM, DDS, HDR and TGA
+  against `@napi-rs/image`: pixels, metadata, encoder bytes and the errors
+  for truncated and corrupted files (fixtures in `test/fixtures/formats`,
+  written by Pillow and ImageMagick).
 - `test/parity.test.mjs`: every operation compared with `@napi-rs/image` on
   the same input.
 - `test/todo.test.mjs`: upstream tests for features that are not ported yet.

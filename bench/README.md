@@ -4,8 +4,8 @@ Two scripts, both comparing against `@napi-rs/image@1.16.0` and `sharp`:
 
 - `bench.mjs`: a port of upstream's `bench/bench.mjs`. It measures the
   throughput of a whole pipeline (decode, EXIF rotate, resize, encode), with
-  as many tasks in flight as there are CPUs, driven by rxjs. Upstream's AVIF
-  suite is left out because AVIF is not ported yet. The PNG suite is new.
+  as many tasks in flight as there are CPUs, driven by rxjs. The PNG suite is
+  new.
 - `micro.mjs`: the latency of one operation at a time, with no concurrency.
   `resize` and `encode` start from raw RGBA so the decode is not timed again.
   sharp runs with `sharp.concurrency(1)` and `sharp.cache(false)` so that every
@@ -14,7 +14,7 @@ Two scripts, both comparing against `@napi-rs/image@1.16.0` and `sharp`:
 ```sh
 npm run build        # or: npx napi-zig build --target linux-x64-gnu (portable)
 node bench/bench.mjs # BENCH_DURATION=ms per library (default 10000), BENCH_JSON=out.json
-node bench/micro.mjs # BENCH_TIME=ms per measurement (default 2000)
+node bench/micro.mjs # BENCH_TIME=ms per measurement (default 2000), BENCH_FILTER=regexp
 ```
 
 ## Results
@@ -32,27 +32,45 @@ node bench/micro.mjs # BENCH_TIME=ms per measurement (default 2000)
 
 | Suite | napi-zig-image | @napi-rs/image | sharp |
 | --- | ---: | ---: | ---: |
-| webp: `with-exif.jpg` → rotate → resize(225) → webp(75) | **273 ops/s** | 237 ops/s | 126 ops/s |
-| jpeg: `with-exif.jpg` → rotate → resize(225) → jpeg(75) | **688 ops/s** | 355 ops/s | 175 ops/s |
-| png: 1024x681 RGBA PNG → fastResize(256) → png | 157 ops/s | **228 ops/s** | 122 ops/s |
+| webp: `with-exif.jpg` → rotate → resize(225) → webp(75) | **245 ops/s** | 225 ops/s | 125 ops/s |
+| jpeg: `with-exif.jpg` → rotate → resize(225) → jpeg(75) | **679 ops/s** | 333 ops/s | 162 ops/s |
+| avif: `with-exif.jpg` → rotate → resize(225) → avif(q70, 4:2:0) | 9 ops/s | **12 ops/s** | 6 ops/s |
+| png: 1024x681 RGBA PNG → fastResize(256) → png | 190 ops/s | **279 ops/s** | 124 ops/s |
 
 ### Per operation (`micro.mjs`, `BENCH_TIME=1500`, median)
 
 Inputs are `test/fixtures/un-optimized.png` (1024x681 RGBA) and
-`test/fixtures/un-optimized.jpg` (1024x678 RGB).
+`test/fixtures/un-optimized.jpg` (1024x678 RGB). The AVIF, TIFF and BMP
+inputs are that PNG encoded by `@napi-rs/image` with default options.
 
 | Operation | napi-zig-image | @napi-rs/image | sharp | Output size (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| decode PNG | 8.28 ms | **7.73 ms** | 11.34 ms | |
-| decode JPEG | **6.10 ms** | 6.20 ms | 15.23 ms | |
-| resize Lanczos3 → 256 (`resize`) | **6.58 ms** | 11.39 ms | 8.06 ms | |
-| resize Lanczos3 → 256 (`fastResize`) | 8.20 ms | **7.47 ms** | 8.17 ms | |
-| encode PNG (default options) | **38.35 ms** | 43.25 ms | 41.29 ms | 1221756 / 1218839 / 1220643 B |
-| encode JPEG q90 | **8.67 ms** | 22.57 ms | 11.07 ms | 182155 / 233156 / 182137 B |
-| encode WebP q90 | 77.32 ms | **71.61 ms** | 81.95 ms | 150666 B (all) |
-| encode WebP lossless | 272.28 ms | **265.69 ms** | 342.87 ms | 689076 / 689076 / 689410 B |
+| decode PNG | 8.28 ms | 8.20 ms | 13.11 ms | |
+| decode JPEG | **6.22 ms** | 6.73 ms | 17.80 ms | |
+| resize Lanczos3 → 256 (`resize`) | **6.98 ms** | 11.41 ms | 8.71 ms | |
+| resize Lanczos3 → 256 (`fastResize`) | 7.54 ms | **4.52 ms** | 11.37 ms | |
+| encode PNG (default options) | 42.91 ms | 43.88 ms | 43.59 ms | 1221756 / 1218839 / 1220643 B |
+| encode JPEG q90 | **8.81 ms** | 22.55 ms | 11.40 ms | 182155 / 233156 / 182137 B |
+| encode WebP q90 | 77.29 ms | 83.83 ms | 90.09 ms | 150666 B (all) |
+| encode WebP lossless | 346.99 ms | **284.60 ms** | 376.50 ms | 689076 / 689076 / 689410 B |
+| encode AVIF (default options: q80, speed 5, 4:4:4) | 1252.58 ms | 1347.87 ms | 4812.81 ms | 122214 / 153913 / 122565 B |
+| decode AVIF | 44.01 ms | 41.09 ms | 60.01 ms | |
+| encode TIFF | 2.11 ms | **1.46 ms** | 7.42 ms (LZW) | 2789614 / 2789614 / 132336 B |
+| decode TIFF | 2.84 ms | **1.98 ms** | 3.23 ms | |
+| encode BMP | 2.78 ms | 2.56 ms | (no BMP) | 2789498 B (both) |
+| decode BMP | 4.94 ms | **3.46 ms** | (no BMP) | |
 
 ### Notes
+
+- **AVIF** is libaom on both sides, 3.15 here and 3.11 upstream (with libavif
+  1.4 against 1.0). At the same settings the newer libaom spends about the
+  same time per image and writes files about 20% smaller; with four images
+  in flight, each using every core, it is slower (9 against 12 ops/s).
+  Decoding is libaom here and dav1d upstream; the pixels are identical.
+- **TIFF and BMP** here are uncompressed 2.8 MB files: the time is mostly
+  memory traffic (allocating, filling and copying the image out to a
+  `Buffer`), and this port is up to about 1.5 ms slower. The encoded bytes are
+  identical to upstream's.
 
 - **JPEG encode**: upstream encodes with image-rs' pure-Rust baseline
   encoder. This port uses mozjpeg with the `JCP_FASTEST` profile (no trellis
