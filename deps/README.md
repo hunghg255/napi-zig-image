@@ -8,11 +8,13 @@ upstream license file.
 
 | Library | Version | Upstream commit | License | Used for |
 | --- | --- | --- | --- | --- |
-| [libdeflate](https://github.com/ebiggers/libdeflate) | v1.27 | `d168ceba9e89e6db03f463dfb0b05e1cf5dd2cf3` | MIT (`libdeflate/COPYING`) | zlib streams of PNG (decode and encode) |
+| [libdeflate](https://github.com/ebiggers/libdeflate) | v1.27 | `d168ceba9e89e6db03f463dfb0b05e1cf5dd2cf3` | MIT (`libdeflate/COPYING`) | zlib streams of PNG (decode and encode), gzip of `.svgz` |
 | [mozjpeg](https://github.com/mozilla/mozjpeg) | v4.1.5 | `6c9f0897afa1c2738d7222a0a9ab49e8b536a267` | IJG + BSD-3-Clause + zlib (`mozjpeg/LICENSE.md`, `mozjpeg/README.ijg`) | JPEG decode and encode |
 | [libwebp](https://chromium.googlesource.com/webm/libwebp) ([GitHub mirror](https://github.com/webmproject/libwebp)) | v1.6.0 | `4fa21912338357f89e4fd51cf2368325b59e9bd9` | BSD-3-Clause (`libwebp/COPYING`, `libwebp/PATENTS`) | WebP decode, lossy and lossless encode |
 | [libaom](https://aomedia.googlesource.com/aom) ([GitHub mirror](https://github.com/m-ab-s/aom)) | v3.15.3 | `b141d9c45db236335351c8a4b2a14b3ade27c937` | BSD-2-Clause + AOM patent license (`libaom/LICENSE`, `libaom/PATENTS`) | AV1 encode and decode (for AVIF) |
 | [libavif](https://github.com/AOMediaCodec/libavif) | v1.4.2 | `c5240fc79fe5c2407e10afd35f5505ef6333ea49` | BSD-2-Clause (`libavif/LICENSE`) | AVIF container, RGB <-> YUV |
+| [lunasvg](https://github.com/sammycage/lunasvg) | v3.5.0 (master) | `470e78e2953dcf0d4b46322d64eed6ca84156fec` | MIT (`lunasvg/LICENSE`) | SVG parsing, styling and layout (`fromSvg`) |
+| [plutovg](https://github.com/sammycage/plutovg) | v1.3.3 (master) | `557a81886f082cd57532cab0a9880e8393ecf52c` | MIT (`plutovg/LICENSE`); its rasterizer and stroker are FreeType's, under the FTL (`plutovg/source/FTL.TXT`) | 2D rasterization for lunasvg, fonts (stb_truetype) |
 
 ## What was taken
 
@@ -52,6 +54,16 @@ upstream license file.
   small libyuv subset libavif ships in `third_party/libyuv` (scaling).
   `build/avif.zig` builds it with `AVIF_CODEC_AOM` and without libyuv /
   libsharpyuv, as upstream's `libavif-sys` does.
+- **lunasvg**: `include/` and `source/`. One local addition, marked
+  `napi-zig-image`: `Document::fillBoundingBox()` (the content's bounding
+  box without strokes, which usvg uses for the size of a percentage-sized
+  root without a `viewBox`).
+- **plutovg**: `include/` and `source/` (with its bundled stb_truetype /
+  stb_image). One local change, marked `napi-zig-image` in
+  `plutovg-blend.c`: gradient stops are interpolated as straight
+  (non-premultiplied) colors, as SVG and resvg do; upstream plutovg
+  interpolates premultiplied colors, which darkens gradients between stops
+  of different opacity.
 
 ## Why libaom for AVIF decoding too (and no dav1d)
 
