@@ -572,7 +572,7 @@ fn pngOptions(env: napi.Env, options: ?PngEncodeOptions) napi.Error!pipeline.Enc
     } };
 }
 
-// --- top-level functions (not implemented yet) --------------------------------------------
+// --- top-level functions --------------------------------------------
 
 pub const PNGLosslessOptions = struct {
     fix_errors: ?bool = null,
@@ -675,14 +675,23 @@ pub fn compress_jpeg_sync(input: napi.TypedArray(u8), options: ?JpegCompressOpti
     return compressJpegRun(input.data, jpegCompressOptions(options));
 }
 
-pub fn png_quantize(input: napi.Value, options: ?napi.Value, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
-    _ = input;
-    _ = options;
-    return spawnFailure(pipeline.unsupported("pngQuantize"), signal);
+pub const PngQuantOptions = optimize.QuantOptions;
+
+fn pngQuantizeRun(input: []const u8, opts: PngQuantOptions) EncodeResult {
+    var failure: Failure = .{};
+    const out = optimize.pngQuantize(input, opts, &failure) catch return .fail(failure);
+    return .{ .data = out };
 }
 
-pub fn png_quantize_sync(env: napi.Env, input: napi.Value, options: ?napi.Value) napi.Error!EncodeResult {
-    _ = input;
-    _ = options;
-    return notImplemented(env, "pngQuantizeSync");
+fn pngQuantizeWork(job: InputJob, opts: PngQuantOptions) EncodeResult {
+    return pngQuantizeRun(job.data, opts);
+}
+
+pub fn png_quantize(input: napi.TypedArray(u8), options: ?PngQuantOptions, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
+    const job = InputJob.init(input.data) orelse return spawnFailure(Failure.outOfMemory(), signal);
+    return napi.Async(EncodeResult).spawn(pngQuantizeWork, .{ job, options orelse PngQuantOptions{} }).cancelOn(signal);
+}
+
+pub fn png_quantize_sync(input: napi.TypedArray(u8), options: ?PngQuantOptions) EncodeResult {
+    return pngQuantizeRun(input.data, options orelse PngQuantOptions{});
 }

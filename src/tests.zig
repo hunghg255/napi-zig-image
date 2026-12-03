@@ -9,6 +9,8 @@ test {
     _ = @import("png.zig");
     _ = @import("oxipng.zig");
     _ = @import("optimize.zig");
+    _ = @import("lab.zig");
+    _ = @import("quantize.zig");
     _ = @import("exif.zig");
     _ = ops;
     _ = resize;

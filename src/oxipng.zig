@@ -545,6 +545,8 @@ fn filterImage(img: *const Image, spec: FilterSpec, out: []u8, used: []u8, scrat
         }
         prev = line.data;
     }
+    // Leave the bigram table clean for the next image.
+    for (bigrams.touched[0..bigrams.n_touched]) |idx| bigrams.seen[idx] = false;
     return n;
 }
 
@@ -2242,4 +2244,29 @@ test "optimize: interlaced input is de-interlaced" {
     try testing.expectEqual(@as(u8, 0), out[28]);
     try expectSamePixels(plain, out);
     try expectSamePixels(w.list.items, out);
+}
+
+test "optimize: the Bigrams heuristic does not depend on earlier images" {
+    var prng = std.Random.DefaultPrng.init(3);
+    const a_data = try gpa.alloc(u8, 40 * 30 * 3);
+    defer gpa.free(a_data);
+    prng.random().bytes(a_data);
+    const b_data = try gpa.alloc(u8, 40 * 30 * 3);
+    defer gpa.free(b_data);
+    for (b_data, 0..) |*v, i| v.* = @truncate(i / 7);
+    const a: Image = .{ .width = 40, .height = 30, .depth = 8, .color = .{ .kind = .rgb }, .interlaced = false, .data = a_data };
+    const b: Image = .{ .width = 40, .height = 30, .depth = 8, .color = .{ .kind = .rgb }, .interlaced = false, .data = b_data };
+    var fresh = try Scratch.init(maxLineLen(&b));
+    defer fresh.deinit();
+    var reused = try Scratch.init(maxLineLen(&b));
+    defer reused.deinit();
+    const out1 = try gpa.alloc(u8, b.rawDataSize());
+    defer gpa.free(out1);
+    const out2 = try gpa.alloc(u8, b.rawDataSize());
+    defer gpa.free(out2);
+    var used: [64]u8 = undefined;
+    _ = filterImage(&a, .{ .strategy = .bigrams }, out2, &used, &reused);
+    _ = filterImage(&b, .{ .strategy = .bigrams }, out1, &used, &fresh);
+    _ = filterImage(&b, .{ .strategy = .bigrams }, out2, &used, &reused);
+    try testing.expectEqualSlices(u8, out1, out2);
 }
