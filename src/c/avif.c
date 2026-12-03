@@ -18,6 +18,15 @@ int nzi_avif_encode(const uint8_t *pixels, uint32_t width, uint32_t height, int 
   encoder->qualityAlpha = alpha_quality > 100 ? 100 : alpha_quality;
   encoder->speed = speed > 10 ? 10 : speed;
   encoder->maxThreads = threads < 1 ? 1 : threads;
+  // libavif 1.4 tunes the color planes for libaom's "iq" metric when
+  // libaom is 3.13 or newer; upstream's libavif 1.0 (with libaom 3.11)
+  // tunes them for SSIM. "iq" costs about 30% more time per image (for
+  // files about 10% smaller), so keep upstream's metric. (Alpha keeps
+  // libavif's PSNR.)
+  if (avifEncoderSetCodecSpecificOption(encoder, "c:tune", "ssim") != AVIF_RESULT_OK) {
+    avifEncoderDestroy(encoder);
+    return AVIF_RESULT_OUT_OF_MEMORY;
+  }
 
   avifImage *image;
   size_t len = (size_t)width * height * channels;
