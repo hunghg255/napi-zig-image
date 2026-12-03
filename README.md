@@ -36,6 +36,7 @@ Status: **phase 1** (foundation: PNG, JPEG, WebP and every pixel operation).
 | `fastResize()` (fast_image_resize algorithms, `ResizeFit`) | yes, byte-identical to upstream |
 | `blur()`, `unsharpen()`, `filter3x3()` | yes |
 | `overlay()`, `composite()` (25 blend modes, gravity, tiling) | yes |
+| `losslessCompressPng()`, `compressJpeg()`, `pngQuantize()` | oxipng port (`src/oxipng.zig`), mozjpeg, upstream's quantizer port (`src/quantize.zig`) |
 | Async (`Promise`) and `*Sync` variants, `AbortSignal` | yes |
 | Prebuilt targets | linux x64/arm64 (gnu, musl), darwin x64/arm64, win32 x64/arm64 |
 
@@ -50,9 +51,6 @@ Each of these exists in the API and throws or rejects with a clear
 - [ ] Decoding GIF, TIFF, BMP, ICO, PNM, TGA, DDS, HDR, OpenEXR, Farbfeld, QOI
 - [ ] **SVG**: `Transformer.fromSvg()` (resvg)
 - [ ] **JPEG XL** decoding
-- [ ] `losslessCompressPng()` / `losslessCompressPngSync()` (oxipng)
-- [ ] `compressJpeg()` / `compressJpegSync()` (mozjpeg lossless recompression; the library is already vendored)
-- [ ] `pngQuantize()` / `pngQuantizeSync()` (libimagequant)
 - [ ] the wasm (`wasm32-wasi`) build and the `__napiBindingTarget` export
 - [ ] run-time CPU dispatch (AVX2 / Neon) for the Zig `@Vector` kernels
 
@@ -66,6 +64,11 @@ The upstream tests for these features are in `test/todo.test.mjs` as `todo`.
 - **JPEG decoding** uses libjpeg's IDCT and upsampling instead of
   zune-jpeg's. Pixels can differ by a few levels, so the JPEG tests compare
   against `@napi-rs/image` with a tolerance instead of using snapshots.
+- **`compressJpeg()` with a quality below 100** re-encodes with mozjpeg's
+  maximum-compression profile instead of image-rs' baseline encoder (about
+  36% smaller at quality 75). Its lossless path, `losslessCompressPng()` and
+  `pngQuantize()` match upstream byte for byte. A truncated input can fail
+  with a different message.
 - PNG and WebP outputs, and every pixel operation on PNG input, match
   upstream byte for byte (`unsharpen` within 1 level). Upstream quirks are
   replicated on purpose: fast_image_resize's double alpha premultiply, and
@@ -95,7 +98,8 @@ library dependency.
 
 - `test/transformer.test.mjs`: upstream's `transformer.spec.mjs`, ported to
   `node:test`.
-- `test/optimize.test.mjs`: the WebP parts of upstream's `optimize.spec.mjs`.
+- `test/optimize.test.mjs`: upstream's `optimize.spec.mjs` (AVIF parts as `todo`).
+- `test/optimize-parity.test.mjs`: the optimizers compared with `@napi-rs/image`.
 - `test/parity.test.mjs`: every operation compared with `@napi-rs/image` on
   the same input.
 - `test/todo.test.mjs`: upstream tests for features that are not ported yet.
