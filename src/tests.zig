@@ -15,6 +15,7 @@ test {
     _ = @import("exif.zig");
     _ = ops;
     _ = @import("simd.zig");
+    _ = @import("adler32.zig");
     _ = resize;
     _ = @import("pipeline.zig");
     _ = @import("avif.zig");

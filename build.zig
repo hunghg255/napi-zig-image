@@ -84,6 +84,10 @@ fn wasmFeatures(b: *std.Build, target: std.Build.ResolvedTarget) std.Build.Resol
 }
 
 const deps = struct {
+    fn flagsWith(b: *std.Build, flags: []const []const u8, flag: []const u8) []const []const u8 {
+        return std.mem.concat(b.allocator, []const u8, &.{ flags, &.{flag} }) catch @panic("OOM");
+    }
+
     fn addCodecs(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, jpeg_simd_opt: ?bool) *std.Build.Step.Compile {
         const lib = b.addLibrary(.{
             .linkage = .static,
@@ -100,31 +104,44 @@ const deps = struct {
         const arch = target.result.cpu.arch;
         const is_x86 = arch == .x86_64 or arch == .x86;
         const common: []const []const u8 = &.{ "-fno-sanitize=undefined", "-Wno-everything" };
+        // Zig compiles C at -O2 in release modes; upstream's codecs are built
+        // at -O3, which is faster for these.
+        const o3: []const []const u8 = if (optimize == .fast or optimize == .safe) &.{ "-fno-sanitize=undefined", "-Wno-everything", "-O3" } else common;
 
         // --- libdeflate ---------------------------------------------------
         m.addIncludePath(b.path("deps/libdeflate"));
-        m.addCSourceFiles(.{ .root = b.path("deps/libdeflate"), .files = &libdeflate_files, .flags = common });
+        // (WebAssembly: Adler-32 is src/adler32.zig's.)
+        m.addCSourceFiles(.{ .root = b.path("deps/libdeflate"), .files = &libdeflate_files, .flags = o3 });
+        if (!arch.isWasm()) m.addCSourceFiles(.{ .root = b.path("deps/libdeflate"), .files = &.{"lib/adler32.c"}, .flags = o3 });
 
         // --- libwebp ------------------------------------------------------
         m.addIncludePath(b.path("deps/libwebp"));
         m.addIncludePath(b.path("deps/libwebp/src"));
-        m.addCSourceFiles(.{ .root = b.path("deps/libwebp"), .files = &webp_files, .flags = common });
+        m.addCSourceFiles(.{ .root = b.path("deps/libwebp"), .files = &webp_files, .flags = o3 });
         if (is_x86) {
             // Selected at run time (VP8GetCPUInfo), as libwebp's CMake build does.
             m.addCMacro("WEBP_HAVE_SSE41", "1");
             m.addCMacro("WEBP_HAVE_AVX2", "1");
-            m.addCSourceFiles(.{ .root = b.path("deps/libwebp"), .files = &webp_sse41_files, .flags = common ++ &[_][]const u8{"-msse4.1"} });
-            m.addCSourceFiles(.{ .root = b.path("deps/libwebp"), .files = &webp_avx2_files, .flags = common ++ &[_][]const u8{"-mavx2"} });
+            m.addCSourceFiles(.{ .root = b.path("deps/libwebp"), .files = &webp_sse41_files, .flags = flagsWith(b, o3, "-msse4.1") });
+            m.addCSourceFiles(.{ .root = b.path("deps/libwebp"), .files = &webp_avx2_files, .flags = flagsWith(b, o3, "-mavx2") });
         } else {
-            m.addCSourceFiles(.{ .root = b.path("deps/libwebp"), .files = &(webp_sse41_files ++ webp_avx2_files), .flags = common });
+            m.addCSourceFiles(.{ .root = b.path("deps/libwebp"), .files = &(webp_sse41_files ++ webp_avx2_files), .flags = o3 });
         }
 
         // --- mozjpeg ------------------------------------------------------
         m.addIncludePath(b.path("deps/mozjpeg/config"));
         m.addIncludePath(b.path("deps/mozjpeg"));
-        m.addCSourceFiles(.{ .root = b.path("deps/mozjpeg"), .files = &mozjpeg_files, .flags = common });
+        m.addCSourceFiles(.{ .root = b.path("deps/mozjpeg"), .files = &mozjpeg_files, .flags = o3 });
         const simd = jpegSimd(b, lib, target, jpeg_simd_opt);
-        if (!simd) m.addCSourceFiles(.{ .root = b.path("deps/mozjpeg"), .files = &.{"jsimd_none.c"}, .flags = common });
+        if (!simd) {
+            // WebAssembly: our SIMD128 IDCT and color conversion (src/c/jsimd_wasm.c,
+            // which wraps jsimd_none.c).
+            if (arch.isWasm()) {
+                m.addCSourceFiles(.{ .root = b.path("src/c"), .files = &.{"jsimd_wasm.c"}, .flags = o3 });
+            } else {
+                m.addCSourceFiles(.{ .root = b.path("deps/mozjpeg"), .files = &.{"jsimd_none.c"}, .flags = common });
+            }
+        }
 
         // --- our C glue (setjmp-based error handling stays in C) ----------
         m.addIncludePath(b.path("src/c"));
@@ -198,9 +215,9 @@ const deps = struct {
     }
 
     const libdeflate_files = [_][]const u8{
-        "lib/adler32.c",         "lib/crc32.c",         "lib/deflate_compress.c", "lib/deflate_decompress.c",
-        "lib/utils.c",           "lib/zlib_compress.c", "lib/zlib_decompress.c",  "lib/x86/cpu_features.c",
-        "lib/arm/cpu_features.c",
+        "lib/crc32.c",            "lib/deflate_compress.c", "lib/deflate_decompress.c",
+        "lib/utils.c",            "lib/zlib_compress.c",    "lib/zlib_decompress.c",
+        "lib/x86/cpu_features.c", "lib/arm/cpu_features.c",
     };
 
     const webp_files = [_][]const u8{

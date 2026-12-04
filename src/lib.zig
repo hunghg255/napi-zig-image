@@ -25,6 +25,8 @@ comptime {
     napi.module(@This());
     // Threaded WebAssembly: the C library's allocator (see wasm_libc.zig).
     if (wasm_threads) _ = @import("wasm_libc.zig");
+    // WebAssembly: libdeflate's Adler-32 (see adler32.zig).
+    if (@import("builtin").cpu.arch.isWasm()) _ = @import("adler32.zig");
 }
 
 const wasm_threads = @import("builtin").cpu.arch.isWasm() and !@import("builtin").single_threaded;
