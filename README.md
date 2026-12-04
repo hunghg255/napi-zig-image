@@ -55,7 +55,6 @@ Each of these exists in the API and throws or rejects with a clear
 
 - [ ] TIFF with JPEG or CCITT Group 4 compression (upstream: zune-jpeg / fax34)
 - [ ] the wasm (`wasm32-wasi`) build and the `__napiBindingTarget` export
-- [ ] run-time CPU dispatch (AVX2 / Neon) for the Zig `@Vector` kernels
 
 
 ## Differences from @napi-rs/image
@@ -100,6 +99,15 @@ Each of these exists in the API and throws or rejects with a clear
 - **PNG decoding** does not check chunk CRCs (the png crate rejects a
   critical chunk with a bad CRC).
 - **SVG** is rendered by a different renderer; see [SVG](#svg).
+- **SIMD**: the portable x86-64 binaries carry the hot Zig kernels
+  (`fastResize`, `resize`, the PNG filters, `pngQuantize`, `blur`) three
+  times, for baseline x86-64, x86-64-v3 (AVX2) and x86-64-v4 (AVX-512), and
+  pick one at run time (`src/simd.zig`); every level gives the same bytes.
+  `NZI_SIMD=baseline` or `NZI_SIMD=x86-64-v3` caps the level.
+- **AVIF** tunes libaom for SSIM, as upstream's libavif 1.0 does (libavif
+  1.4 would pick libaom's newer "iq" tune), so file sizes and encode times
+  are close to upstream's; the bytes are not identical (libaom 3.15 here,
+  3.11 upstream).
 - The binary is about 9-13 MB per target (upstream: about 22 MB); libaom (AV1
   encoder and decoder with its SIMD) is about 5.5-7.8 MB of it, libjxl
   (with libc++) 1.1-1.6 MB, and SVG (lunasvg, plutovg, the Zig front end)

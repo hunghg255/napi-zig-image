@@ -23,21 +23,23 @@ node bench/micro.mjs # BENCH_TIME=ms per measurement (default 2000), BENCH_FILTE
 > (Node 22) and they are noisy. Two runs of the same measurement often differ
 > by 10-20%, and sometimes by more. Treat differences under about 15% as
 > ties. The napi-zig-image binary was the portable one
-> (`--target linux-x64-gnu`, baseline x86-64: SSE2 only for the Zig code; the
-> vendored C libraries still choose their SIMD paths at run time). The
-> prebuilt `@napi-rs/image` and sharp binaries use run-time CPU dispatch
-> (fast_image_resize uses AVX2, for example).
+> (`--target linux-x64-gnu`): baseline x86-64, with the hot Zig kernels also
+> built for x86-64-v3 and x86-64-v4 and picked at run time (this VM, an
+> Intel Xeon at 2.3 GHz, has AVX-512, so v4 ran); the vendored C libraries
+> choose their own SIMD paths at run time. The prebuilt `@napi-rs/image` and
+> sharp binaries use run-time CPU dispatch too (fast_image_resize uses AVX2,
+> for example).
 
 ### Throughput (`bench.mjs`, `BENCH_DURATION=4000`, 4 tasks in flight)
 
 | Suite | napi-zig-image | @napi-rs/image | sharp |
 | --- | ---: | ---: | ---: |
-| webp: `with-exif.jpg` → rotate → resize(225) → webp(75) | **245 ops/s** | 225 ops/s | 125 ops/s |
-| jpeg: `with-exif.jpg` → rotate → resize(225) → jpeg(75) | **679 ops/s** | 333 ops/s | 162 ops/s |
-| avif: `with-exif.jpg` → rotate → resize(225) → avif(q70, 4:2:0) | 9 ops/s | **12 ops/s** | 6 ops/s |
-| png: 1024x681 RGBA PNG → fastResize(256) → png | 190 ops/s | **279 ops/s** | 124 ops/s |
+| webp: `with-exif.jpg` → rotate → resize(225) → webp(75) | **313 ops/s** | 231 ops/s | 141 ops/s |
+| jpeg: `with-exif.jpg` → rotate → resize(225) → jpeg(75) | **901 ops/s** | 417 ops/s | 178 ops/s |
+| avif: `with-exif.jpg` → rotate → resize(225) → avif(q70, 4:2:0) | 15 ops/s | 16 ops/s | 7 ops/s |
+| png: 1024x681 RGBA PNG → fastResize(256) → png | **448 ops/s** | 308 ops/s | 126 ops/s |
 
-### Per operation (`micro.mjs`, `BENCH_TIME=1500`, median)
+### Per operation (`micro.mjs`, `BENCH_TIME=2000`, median)
 
 Inputs are `test/fixtures/un-optimized.png` (1024x681 RGBA) and
 `test/fixtures/un-optimized.jpg` (1024x678 RGB). The AVIF, TIFF and BMP
@@ -45,28 +47,56 @@ inputs are that PNG encoded by `@napi-rs/image` with default options.
 
 | Operation | napi-zig-image | @napi-rs/image | sharp | Output size (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| decode PNG | 8.28 ms | 8.20 ms | 13.11 ms | |
-| decode JPEG | **6.22 ms** | 6.73 ms | 17.80 ms | |
-| resize Lanczos3 → 256 (`resize`) | **6.98 ms** | 11.41 ms | 8.71 ms | |
-| resize Lanczos3 → 256 (`fastResize`) | 7.54 ms | **4.52 ms** | 11.37 ms | |
-| encode PNG (default options) | 42.91 ms | 43.88 ms | 43.59 ms | 1221756 / 1218839 / 1220643 B |
-| encode JPEG q90 | **8.81 ms** | 22.55 ms | 11.40 ms | 182155 / 233156 / 182137 B |
-| encode WebP q90 | 77.29 ms | 83.83 ms | 90.09 ms | 150666 B (all) |
-| encode WebP lossless | 346.99 ms | **284.60 ms** | 376.50 ms | 689076 / 689076 / 689410 B |
-| encode AVIF (default options: q80, speed 5, 4:4:4) | 1252.58 ms | 1347.87 ms | 4812.81 ms | 122214 / 153913 / 122565 B |
-| decode AVIF | 44.01 ms | 41.09 ms | 60.01 ms | |
-| encode TIFF | 2.11 ms | **1.46 ms** | 7.42 ms (LZW) | 2789614 / 2789614 / 132336 B |
-| decode TIFF | 2.84 ms | **1.98 ms** | 3.23 ms | |
-| encode BMP | 2.78 ms | 2.56 ms | (no BMP) | 2789498 B (both) |
-| decode BMP | 4.94 ms | **3.46 ms** | (no BMP) | |
-| decode JXL (lossy, distance 1)¹ | 26.62 ms | **18.58 ms** | (no JXL) | |
-| decode JXL (lossless)¹ | **126.62 ms** | 135.34 ms | (no JXL) | |
+| decode PNG | 6.49 ms | 7.18 ms | 9.85 ms | |
+| decode JPEG | 4.90 ms | 5.34 ms | 12.01 ms | |
+| resize Lanczos3 → 256 (`resize`) | **3.94 ms** | 9.03 ms | 7.62 ms | |
+| resize Lanczos3 → 256 (`fastResize`) | 2.96 ms | 3.07 ms | 7.07 ms | |
+| encode PNG (default options) | **29.88 ms** | 36.63 ms | 35.39 ms | 1222088 / 1218839 / 1220643 B |
+| encode JPEG q90 | **7.63 ms** | 17.51 ms | 9.07 ms | 182155 / 233156 / 182137 B |
+| encode WebP q90 | 70.27 ms | 59.80 ms | 79.69 ms | 150666 B (all) |
+| encode WebP lossless | 241.25 ms | 220.23 ms | 282.73 ms | 689076 / 689076 / 689410 B |
+| encode AVIF (default options: q80, speed 5, 4:4:4) | 1168.90 ms | 1092.55 ms | 4129.07 ms | 154047 / 153913 / 122565 B |
+| decode AVIF | 37.81 ms | 37.40 ms | 51.51 ms | |
+| encode TIFF | 1.84 ms | 1.44 ms | 6.61 ms (LZW) | 2789614 / 2789614 / 132336 B |
+| decode TIFF | 1.41 ms | 1.75 ms | 2.47 ms | |
+| encode BMP | 2.41 ms | 2.77 ms | (no BMP) | 2789498 B (both) |
+| decode BMP | **1.86 ms** | 3.37 ms | (no BMP) | |
+| decode JXL (lossy, distance 1)¹ | 23.71 ms | 20.23 ms | (no JXL) | |
+| decode JXL (lossless)¹ | 148.98 ms | 122.39 ms | (no JXL) | |
 
-¹ Measured later, on the portable `linux-x64-gnu` build, with
-`BENCH_TIME=3000` (the machine was faster then: decode PNG took 6.59 /
-5.71 / 9.58 ms). The inputs are `bench/un-optimized-d1.jxl` and
+¹ The inputs are `bench/un-optimized-d1.jxl` and
 `bench/un-optimized-lossless.jxl`, the PNG fixture encoded by libjxl 0.7's
 encoder at effort 7. sharp's prebuilt libvips has no JPEG XL support.
+
+### Before / after the run-time SIMD dispatch round
+
+Both builds are portable `linux-x64-gnu` binaries, measured back to back on
+the same VM. "Before" is the build before this round (commit 9f113bd).
+The upstream column comes from the "after" run.
+
+| Operation | before | after | @napi-rs/image |
+| --- | ---: | ---: | ---: |
+| `fastResize` 1024x681 RGBA → 256 | 9.16 ms | **2.96 ms** | 3.07 ms |
+| `resize` Lanczos3 → 256 | 6.59 ms | **3.94 ms** | 9.03 ms |
+| encode PNG (default options) | 36.41 ms | **29.88 ms** | 36.63 ms |
+| `fromSvg(debian).png()` | 43.04 ms | **29.80 ms** | 33.92 ms |
+| `pngQuantize` (defaults) | 868.69 ms | **654.93 ms** | 917.03 ms |
+| `pngQuantize` `maxQuality: 75` | 798.00 ms | **621.85 ms** | 951.09 ms |
+| `blur(3)` (`rawPixelsSync`) | 29.63 ms | **10.79 ms** | 24.06 ms |
+| `unsharpen(2, 5)` (`rawPixelsSync`) | 85.51 ms | **24.48 ms** | 36.54 ms |
+| decode TIFF | 2.65 ms | **1.41 ms** | 1.75 ms |
+| decode BMP | 4.33 ms | **1.86 ms** | 3.37 ms |
+| encode AVIF (default options) | 913.71 ms, 122214 B | 1168.90 ms, 154047 B | 1092.55 ms, 153913 B |
+| decode JXL (lossy) | 22.66 ms | 23.71 ms | 20.23 ms |
+| bench.mjs png suite | 305 ops/s | **448 ops/s** | 308 ops/s |
+| bench.mjs avif suite | 11 ops/s | 15 ops/s | 16 ops/s |
+
+The AVIF row changed because the encoder now uses upstream's SSIM tune
+(see the notes). On one thread the new setting is slightly faster; with
+four threads per encode the "iq" tune was faster. The linux-x64 binary grew
+from 12,596,624 to 13,164,480 bytes (+568 KB), for the x86-64-v3 and v4
+copies of the kernels, most of it the quantizer. The arm64 binaries are
+unchanged (+3 KB).
 
 ### SVG (`micro.mjs`, `BENCH_TIME=1500`, median)
 
@@ -77,15 +107,12 @@ is synchronous on both sides; the timed promise is the `rawPixels()` /
 
 | Operation | napi-zig-image | @napi-rs/image | sharp (librsvg) | Output size (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| `fromSvg(svg).rawPixels()` | 17.23 ms | 19.67 ms | **13.56 ms** | 10240000 B (all) |
-| `fromSvg(svg).png()` | 47.51 ms | 32.27 ms | **24.36 ms** | 78454 / 54937 / 83233 B |
+| `fromSvg(svg).rawPixels()` | 15.10 ms | 24.45 ms | 15.15 ms | 10240000 B (all) |
+| `fromSvg(svg).png()` | 29.80 ms | 33.92 ms | 25.88 ms | 78143 / 54937 / 83233 B |
 
-Rendering (lunasvg + plutovg) is slightly faster than resvg. The `png()`
-row is slower because of this port's PNG encoder on a large, mostly
-transparent image (about 30 ms against upstream's 15 ms for the same
-pixels), not the rendering; and plutovg's anti-aliased edges have more
-distinct values than tiny-skia's, so the PNG is larger (upstream's own
-pixels encode to 53175 B here).
+Rendering (lunasvg + plutovg) is slightly faster than resvg. plutovg's
+anti-aliased edges have more distinct values than tiny-skia's, so the PNG
+is larger (upstream's own pixels encode to about 53 KB here).
 
 ### Optimizers (`micro.mjs`, `BENCH_TIME=1500`, median)
 
@@ -98,27 +125,33 @@ transcode.
 
 | Operation | napi-zig-image | @napi-rs/image | sharp | Output size (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| `losslessCompressPng` | 359.81 ms | 454.63 ms | **338.56 ms** | 893539 / 893539 / 1024318 B |
-| `pngQuantize` (defaults) | 1387.09 ms | 1374.63 ms | **774.22 ms** | 288650 / 288650 / 314832 B |
-| `pngQuantize` `maxQuality: 75` | 1087.42 ms | 1246.12 ms | **792.44 ms** | 262547 / 262547 / 315675 B |
-| `compressJpeg` (lossless) | 67.80 ms | **64.30 ms** | | 186301 / 186301 B |
-| `compressJpeg` `quality: 75` | 54.08 ms | **22.42 ms** | 77.34 ms | 65613 / 102088 / 65603 B |
+| `losslessCompressPng` | **284.30 ms** | 391.02 ms | 297.36 ms | 893539 / 893539 / 1024318 B |
+| `pngQuantize` (defaults) | 654.93 ms | 917.03 ms | 618.05 ms | 288650 / 288650 / 314832 B |
+| `pngQuantize` `maxQuality: 75` | **621.85 ms** | 951.09 ms | 680.26 ms | 262547 / 262547 / 315675 B |
+| `compressJpeg` (lossless) | **59.03 ms** | 79.91 ms | | 186301 / 186301 B |
+| `compressJpeg` `quality: 75` | 43.42 ms | **24.20 ms** | 72.20 ms | 65613 / 102088 / 65603 B |
 
 ### Notes
 
 - **AVIF** is libaom on both sides, 3.15 here and 3.11 upstream (with libavif
-  1.4 against 1.0). At the same settings the newer libaom spends about the
-  same time per image and writes files about 20% smaller; with four images
-  in flight, each using every core, it is slower (9 against 12 ops/s).
-  Decoding is libaom here and dav1d upstream; the pixels are identical.
+  1.4 against 1.0). libavif 1.4 would tune libaom for its new "iq" metric,
+  which spends about 30% more time per image on one thread (files about 20%
+  smaller at the same quality number); this port sets upstream's SSIM tune,
+  so times and sizes are close to upstream's. Decoding is libaom here and
+  dav1d upstream; the pixels are identical.
 - **JPEG XL** is libjxl 0.13 here (one thread, SSE2/SSE4/AVX2 picked at
-  run time) and jxl-rs upstream. The lossless (modular) file decodes about
-  as fast; the lossy (VarDCT) one is about 40% slower here. The pixels are
-  identical for the lossless file and within 1 level for the lossy one.
+  run time) and jxl-rs 0.8 upstream, which decodes on one thread too. The
+  lossy (VarDCT) file decodes about 15-40% slower here (run to run); libjxl's
+  AVX-512 target and `-O3` made no measurable difference, so its
+  entropy decoding and render pipeline are simply slower than jxl-rs'. The
+  pixels are identical for the lossless file and within 1 level for the
+  lossy one.
 - **TIFF and BMP** here are uncompressed 2.8 MB files: the time is mostly
   memory traffic (allocating, filling and copying the image out to a
-  `Buffer`), and this port is up to about 1.5 ms slower. The encoded bytes are
-  identical to upstream's.
+  `Buffer`), so it depends on whether fresh pages are faulted in. A
+  `Transformer` frees its copy of the input as soon as it is decoded, so the
+  output `Buffer` reuses those pages. The encoded bytes are identical to
+  upstream's.
 
 - **JPEG encode**: upstream encodes with image-rs' pure-Rust baseline
   encoder. This port uses mozjpeg with the `JCP_FASTEST` profile (no trellis
@@ -130,22 +163,25 @@ transcode.
 - **WebP** uses libwebp on both sides with the same settings, so the outputs
   are byte-identical. The timings differ only by noise and build flags.
 - **fastResize** replicates fast_image_resize's fixed-point convolution
-  exactly, with output byte-identical to upstream. It is written in portable
-  Zig `@Vector` code. Upstream picks AVX2 at run time, while the portable
-  build here targets baseline x86-64. A host build (`npm run build`, native
-  CPU) narrows the gap but does not close it (about 6.5 ms against 4.2 ms in
-  one run). Runtime CPU dispatch is on the TODO list.
+  exactly (same pass order, `pmaddwd` pairs of i16 weights, same rounding),
+  with output byte-identical to upstream at every SIMD level. An opaque
+  RGBA source is read in place instead of being premultiplied into a copy.
 - **resize** (image-rs' filter path) is byte-identical to upstream and is
   faster thanks to the vectorised vertical pass.
+- **PNG encode** uses libdeflate level 6 (upstream: miniz_oxide level 6
+  through flate2), so the bytes differ slightly. Its lazy matcher indexes
+  only the last 48 positions of a match of the maximum length (a small
+  addition to the vendored libdeflate, enabled by the PNG encoder only):
+  long runs (flat or transparent areas) no longer cost one hash insertion
+  per byte, which halved the `fromSvg(...).png()` encode, and photos are
+  unaffected. The filters (and oxipng's) run at the CPU's SIMD level.
 - **losslessCompressPng** is a port of oxipng 10.2.1 on libdeflate, as
   upstream uses. Its output is byte-identical to upstream for every option
   set in the parity tests.
 - **pngQuantize** is a port of upstream's own quantizer (OkLab median cut,
   k-means, split/merge refinement, dithered remap) and its output is
-  byte-identical. Upstream picks AVX2 or AVX-512 kernels at run time; the
-  portable build here has SSE2 only. A host build (`npm run build`) is
-  faster than upstream (about 1090 ms against 1260 ms in one run of the
-  defaults row).
+  byte-identical. Like upstream, it runs AVX2 or AVX-512 code when the CPU
+  has it (the whole quantizer is compiled per level).
 - **compressJpeg** without a quality (or with quality 100) is the same
   mozjpeg lossless transcode as upstream, with byte-identical output. With a
   quality below 100, upstream re-encodes with image-rs' baseline encoder;
