@@ -308,25 +308,53 @@ pub const Args = struct {
 
 const ApplyError = error{ OutOfMemory, ImageTooLarge, Failed };
 
+/// The image the transforms work on: the decoded source itself until a
+/// transform makes a new image (most do) or one that works in place asks
+/// for a copy, so that the source is not copied for nothing.
+const Work = struct {
+    img: Image,
+    owned: bool = false,
+
+    /// Replaces the image with `new` (a fresh one), freeing an owned one.
+    fn set(self: *Work, new: Image) void {
+        if (self.owned) self.img.deinit();
+        self.img = new;
+        self.owned = true;
+    }
+
+    /// The image, to modify in place: copied first if it is the source.
+    fn mut(self: *Work) error{ OutOfMemory, ImageTooLarge }!*Image {
+        if (!self.owned) {
+            self.img = try self.img.clone();
+            self.owned = true;
+        }
+        return &self.img;
+    }
+
+    fn deinit(self: *Work) void {
+        if (self.owned) self.img.deinit();
+    }
+};
+
 /// Upstream `apply_transforms` (everything but the overlays).
-fn applyTransforms(img: *Image, args: *const Args, base_orientation: ?u16, for_encode: bool, failure: *Failure) ApplyError!void {
+fn applyTransforms(w: *Work, args: *const Args, base_orientation: ?u16, for_encode: bool, failure: *Failure) ApplyError!void {
     if (args.rotate or args.orientation != null) {
         if (args.orientation orelse base_orientation) |o| {
             switch (o) {
                 1 => {},
-                2 => img.replace(try ops.transform(img.*, .flip_h)),
-                3 => img.replace(try ops.transform(img.*, .rotate180)),
-                4 => img.replace(try ops.transform(img.*, .flip_v)),
+                2 => w.set(try ops.transform(w.img, .flip_h)),
+                3 => w.set(try ops.transform(w.img, .rotate180)),
+                4 => w.set(try ops.transform(w.img, .flip_v)),
                 5 => {
-                    img.replace(try ops.transform(img.*, .flip_h));
-                    img.replace(try ops.transform(img.*, .rotate270));
+                    w.set(try ops.transform(w.img, .flip_h));
+                    w.set(try ops.transform(w.img, .rotate270));
                 },
-                6 => img.replace(try ops.transform(img.*, .rotate90)),
+                6 => w.set(try ops.transform(w.img, .rotate90)),
                 7 => {
-                    img.replace(try ops.transform(img.*, .flip_v));
-                    img.replace(try ops.transform(img.*, .rotate270));
+                    w.set(try ops.transform(w.img, .flip_v));
+                    w.set(try ops.transform(w.img, .rotate270));
                 },
-                8 => img.replace(try ops.transform(img.*, .rotate270)),
+                8 => w.set(try ops.transform(w.img, .rotate270)),
                 else => {
                     failure.* = .init(.InvalidArg, "Invalid orientation {d}", .{o});
                     return error.Failed;
@@ -334,18 +362,18 @@ fn applyTransforms(img: *Image, args: *const Args, base_orientation: ?u16, for_e
             }
         }
     }
-    const raw_w = img.width;
-    const raw_h = img.height;
+    const raw_w = w.img.width;
+    const raw_h = w.img.height;
     if (args.resize) |r| {
         const h = r.height orelse resize.defaultHeight(r.width, raw_w, raw_h);
-        img.replace(try resize.resize(gpa, img.*, r.width, h, r.filter, r.fit));
+        w.set(try resize.resize(gpa, w.img, r.width, h, r.filter, r.fit));
     }
-    if (args.fast_resize) |r| img.replace(try resize.fastResize(gpa, img.*, r));
-    if (args.grayscale) img.replace(try ops.grayscale(img.*));
+    if (args.fast_resize) |r| w.set(try resize.fastResize(gpa, w.img, r));
+    if (args.grayscale) w.set(try ops.grayscale(w.img));
     if (for_encode) {
-        if (args.invert) ops.invert(img);
-        if (args.contrast) |c| ops.contrast(img, c);
-        if (args.blur) |s| img.replace(ops.blur(gpa, img.*, s) catch |err| switch (err) {
+        if (args.invert) ops.invert(try w.mut());
+        if (args.contrast) |c| ops.contrast(try w.mut(), c);
+        if (args.blur) |s| w.set(ops.blur(gpa, w.img, s) catch |err| switch (err) {
             // image-rs panics on a non-finite or negative sigma; report it.
             error.InvalidSigma => {
                 failure.* = .init(.InvalidArg, "blur: sigma must be a finite number >= 0, got {d}", .{s});
@@ -353,19 +381,19 @@ fn applyTransforms(img: *Image, args: *const Args, base_orientation: ?u16, for_e
             },
             else => |e| return e,
         });
-        if (args.unsharpen) |u| img.replace(ops.unsharpen(gpa, img.*, u.sigma, u.threshold) catch |err| switch (err) {
+        if (args.unsharpen) |u| w.set(ops.unsharpen(gpa, w.img, u.sigma, u.threshold) catch |err| switch (err) {
             error.InvalidSigma => {
                 failure.* = .init(.InvalidArg, "unsharpen: sigma must be a finite number > 0, got {d}", .{u.sigma});
                 return error.Failed;
             },
             else => |e| return e,
         });
-        if (args.filter3x3) |k| img.replace(try ops.filter3x3(img.*, k));
-        if (args.brightness) |b| ops.brighten(img, b);
-        if (args.huerotate) |h| ops.huerotate(img, h);
+        if (args.filter3x3) |k| w.set(try ops.filter3x3(w.img, k));
+        if (args.brightness) |b| ops.brighten(try w.mut(), b);
+        if (args.huerotate) |h| ops.huerotate(try w.mut(), h);
     }
-    if (args.opacity) |f| img.replace(try ops.opacity(img.*, f));
-    if (args.crop) |c| img.replace(try ops.crop(img.*, c[0], c[1], c[2], c[3]));
+    if (args.opacity) |f| w.set(try ops.opacity(w.img, f));
+    if (args.crop) |c| w.set(try ops.crop(w.img, c[0], c[1], c[2], c[3]));
 }
 
 /// The overlay / composite chain (upstream `EncodeTask::compute`).
@@ -415,12 +443,12 @@ pub fn metadata(arena: Allocator, source: *Source, args: *const Args, with_exif:
     var height = meta.image.height;
     var color = meta.image.color;
     if (args.changesDimensionsOrColor()) {
-        var img = meta.image.clone() catch return oom(failure);
-        defer img.deinit();
-        applyTransforms(&img, args, meta.orientation, false, failure) catch |err| return mapErr(err, failure);
-        width = img.width;
-        height = img.height;
-        color = img.color;
+        var w: Work = .{ .img = meta.image.* };
+        defer w.deinit();
+        applyTransforms(&w, args, meta.orientation, false, failure) catch |err| return mapErr(err, failure);
+        width = w.img.width;
+        height = w.img.height;
+        color = w.img.color;
     }
     const rotation_applied = args.rotate or args.orientation != null;
     var out: MetadataOut = .{ .width = width, .height = height, .exif = &.{}, .orientation = null, .format = meta.format, .color = color };
@@ -464,15 +492,22 @@ pub const EncodeOptions = union(enum) {
 /// decode), overlays, then the encoder. The result is malloc'd.
 pub fn encode(source: *Source, args: *const Args, options: EncodeOptions, failure: *Failure) error{Failed}![]u8 {
     const meta = try source.get(args.rotate, failure);
-    var owned: ?Image = null;
-    defer if (owned) |*o| o.deinit();
+    var w: Work = .{ .img = meta.image.* };
+    defer w.deinit();
     if (!args.isNoop()) {
-        owned = meta.image.clone() catch return oom(failure);
-        applyTransforms(&owned.?, args, meta.orientation, true, failure) catch |err| return mapErr(err, failure);
-        applyOverlays(&owned.?, args, failure) catch |err| return mapErr(err, failure);
+        applyTransforms(&w, args, meta.orientation, true, failure) catch |err| return mapErr(err, failure);
+        if (args.overlay.items.len > 0) {
+            const img = w.mut() catch |err| return mapErr(err, failure);
+            applyOverlays(img, args, failure) catch |err| return mapErr(err, failure);
+        }
     }
-    const img: Image = if (owned) |o| o else meta.image.*;
-    return encodeImage(img, options, failure);
+    if (options == .raw and w.owned) {
+        // The pixels of a transformed image are the result as they are
+        // (malloc'd, as the result must be).
+        w.owned = false;
+        return w.img.data;
+    }
+    return encodeImage(w.img, options, failure);
 }
 
 fn oom(failure: *Failure) error{Failed} {

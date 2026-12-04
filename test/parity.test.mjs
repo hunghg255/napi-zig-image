@@ -71,15 +71,17 @@ for (const [name, op] of Object.entries(ops)) {
     const b = run(upstream, PNG, op)
     assert.deepEqual(a.meta, b.meta)
     const { max } = diff(a.raw, b.raw)
-    // unsharpen: upstream's f32 Gaussian rounds through `exp`/`sqrt` of
-    // Rust's libm; a few samples can land 1 apart. huerotate: upstream's
+    // unsharpen: identical on Linux x64 (natively and in wasm). Elsewhere
+    // upstream's f32 Gaussian rounds through the platform's `exp`, and on
+    // arm64 it fuses its multiply-adds, which a wasm build does not: a few
+    // samples can land 1 apart. huerotate: upstream's
     // cos/sin come from the platform's libm (MSVC's on Windows, where a few
     // samples land 1 apart); ours are Zig's, the same everywhere.
     // WebAssembly: sin / cos come from wasi-libc (musl), not glibc, for the
     // Lanczos3 weights; upstream's own wasm build lands 1 apart from its
     // native one on the same pixels.
     const tolerance =
-      name.startsWith('unsharpen') ||
+      (name.startsWith('unsharpen') && !(process.platform === 'linux' && process.arch === 'x64')) ||
       (name.includes('value filters') && process.platform === 'win32') ||
       (zig.__napiBindingTarget !== 'native' && name.includes('Lanczos3'))
         ? 1
