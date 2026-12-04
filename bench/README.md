@@ -271,5 +271,5 @@ the WebP input the same at q90.
 - `losslessCompressPng` (and `pngQuantize`) use one thread per call on
   wasm (a wasm thread is a JS worker; the pool's threads run the calls);
   natively they use every core.
-- Binary size: 7.7 MB (2.2 MB gzipped) here against 12.2 MB (4.2 MB
+- Binary size: 8.6 MB (2.5 MB gzipped) here against 12.2 MB (4.2 MB
   gzipped) upstream.

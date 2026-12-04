@@ -1,0 +1,223 @@
+/*
+ * napi-zig-image site theme.
+ *
+ * The idea: an image editor's workspace. Neutral "canvas" grays instead of a
+ * tinted paper, the transparency checkerboard where pixels are shown, and
+ * the 24 patches of a colour checker card as the one loud element (the
+ * formats on the landing page). Everything else stays quiet: one indigo
+ * taken from the card's "blue" patch for links and actions.
+ *
+ * Archivo is a variable font with a width axis (62-125%): headings are set
+ * wide, tables and dense data narrow.
+ */
+
+:root {
+  --nzi-paper: #f3f4f5;
+  --nzi-raised: #ffffff;
+  --nzi-sunken: #e8eaec;
+  --nzi-ink: #1a1c1e;
+  --nzi-muted: #585d65;
+  --nzi-faint: #80858d;
+  --nzi-rule: #d6d9dd;
+  --nzi-accent: #383d96;
+  --nzi-accent-hover: #2b2f7c;
+  --nzi-accent-soft: rgba(56, 61, 150, 0.1);
+  --nzi-on-accent: #ffffff;
+  --nzi-check-a: #ffffff;
+  --nzi-check-b: #e4e6e9;
+  --nzi-good: #1f7a3a;
+  --nzi-bad: #b3261e;
+
+  /* Benchmark series (validated for colour-vision deficiency, light surface). */
+  --nzi-s-zig: #4250b8;
+  --nzi-s-rs: #0e9488;
+  --nzi-s-sharp: #b8741a;
+
+  --vp-font-family-base: 'Archivo Variable', ui-sans-serif, system-ui, sans-serif;
+  --vp-font-family-mono: 'JetBrains Mono Variable', ui-monospace, 'SFMono-Regular', Menlo, monospace;
+
+  --vp-c-bg: var(--nzi-paper);
+  --vp-c-bg-alt: var(--nzi-sunken);
+  --vp-c-bg-elv: var(--nzi-raised);
+  --vp-c-bg-soft: var(--nzi-sunken);
+  --vp-c-text-1: var(--nzi-ink);
+  --vp-c-text-2: var(--nzi-muted);
+  --vp-c-text-3: var(--nzi-faint);
+  --vp-c-divider: var(--nzi-rule);
+  --vp-c-gutter: var(--nzi-rule);
+  --vp-c-border: #c3c7cc;
+  --vp-c-brand-1: var(--nzi-accent);
+  --vp-c-brand-2: var(--nzi-accent-hover);
+  --vp-c-brand-3: var(--nzi-accent);
+  --vp-c-brand-soft: var(--nzi-accent-soft);
+  --vp-code-bg: rgba(26, 28, 30, 0.06);
+  --vp-code-color: #2b2f7c;
+  --vp-code-block-bg: var(--nzi-raised);
+  --vp-nav-bg-color: var(--nzi-paper);
+  --vp-sidebar-bg-color: var(--nzi-paper);
+  --vp-local-nav-bg-color: var(--nzi-paper);
+  --vp-button-brand-bg: var(--nzi-accent);
+  --vp-button-brand-hover-bg: var(--nzi-accent-hover);
+  --vp-button-brand-active-bg: var(--nzi-accent-hover);
+  --vp-c-tip-1: var(--nzi-accent);
+  --vp-c-tip-soft: var(--nzi-accent-soft);
+}
+
+.dark {
+  --nzi-paper: #202123;
+  --nzi-raised: #2a2b2e;
+  --nzi-sunken: #18191b;
+  --nzi-ink: #ecedef;
+  --nzi-muted: #a6aab1;
+  --nzi-faint: #7d828a;
+  --nzi-rule: #393b40;
+  --nzi-accent: #8e97ee;
+  --nzi-accent-hover: #aab1f4;
+  --nzi-accent-soft: rgba(142, 151, 238, 0.14);
+  --nzi-on-accent: #15162b;
+  --nzi-check-a: #2c2d30;
+  --nzi-check-b: #242527;
+  --nzi-good: #6cc98a;
+  --nzi-bad: #f2867d;
+
+  /* Benchmark series, dark surface. */
+  --nzi-s-zig: #7b87e6;
+  --nzi-s-rs: #2ba899;
+  --nzi-s-sharp: #c98a2a;
+
+  --vp-c-border: #4a4d53;
+  --vp-code-bg: rgba(236, 237, 239, 0.08);
+  --vp-code-color: #b9bff7;
+  --vp-code-block-bg: var(--nzi-sunken);
+}
+
+/* --- type --------------------------------------------------------------- */
+
+body {
+  background: var(--nzi-paper);
+  font-optical-sizing: auto;
+  font-feature-settings: 'kern', 'liga';
+}
+
+.vp-doc h1,
+.vp-doc h2,
+.vp-doc h3 {
+  font-stretch: 112%;
+  letter-spacing: -0.01em;
+}
+.vp-doc h1 {
+  font-size: 2.5rem;
+  line-height: 1.1;
+  font-weight: 760;
+}
+.vp-doc h2 {
+  font-size: 1.55rem;
+  font-weight: 700;
+  border-top-color: var(--nzi-rule);
+}
+.vp-doc h3 {
+  font-size: 1.15rem;
+  font-weight: 680;
+}
+.vp-doc p,
+.vp-doc li {
+  line-height: 1.7;
+}
+.vp-doc table {
+  font-stretch: 92%;
+  font-variant-numeric: tabular-nums;
+}
+.vp-doc th {
+  font-weight: 650;
+}
+.vp-doc a {
+  text-underline-offset: 3px;
+}
+
+.VPNavBarTitle .title {
+  font-stretch: 118%;
+  font-weight: 760;
+  letter-spacing: -0.01em;
+}
+
+/* Code blocks sit on the raised surface with a hairline, like a panel. */
+.vp-doc div[class*='language-'] {
+  border: 1px solid var(--nzi-rule);
+}
+.dark .vp-doc div[class*='language-'] {
+  border-color: var(--nzi-rule);
+}
+
+/* The demo's nav item: the one place the site asks for a click. */
+.VPNavBarMenuLink[href$='/demo'] {
+  color: var(--nzi-accent);
+  font-weight: 650;
+}
+
+/* --- shared pieces -------------------------------------------------------- */
+
+/* The transparency checkerboard of every image editor. */
+.nzi-checker {
+  background-color: var(--nzi-check-a);
+  background-image: conic-gradient(var(--nzi-check-b) 25%, transparent 0 50%, var(--nzi-check-b) 0 75%, transparent 0);
+  background-size: 16px 16px;
+}
+
+.nzi-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 18px;
+  font-size: 0.875rem;
+  color: var(--nzi-muted);
+}
+.nzi-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.nzi-legend i {
+  width: 12px;
+  height: 12px;
+  border-radius: 3px;
+  display: inline-block;
+}
+
+:focus-visible {
+  outline: 2px solid var(--nzi-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* --- demo page header --- */
+.demo-head {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 36px 24px 0;
+}
+.demo-head h1 {
+  margin: 0;
+  font-size: clamp(1.8rem, 1.3rem + 1.6vw, 2.5rem);
+  line-height: 1.1;
+  font-weight: 760;
+  font-stretch: 112%;
+  letter-spacing: -0.02em;
+}
+.demo-head p {
+  margin: 10px 0 0;
+  max-width: 68ch;
+  color: var(--nzi-muted);
+  line-height: 1.6;
+}
+@media (max-width: 820px) {
+  .demo-head {
+    padding: 24px 16px 0;
+  }
+}

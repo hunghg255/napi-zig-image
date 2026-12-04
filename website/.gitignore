@@ -1,0 +1,6 @@
+node_modules/
+.vitepress/dist/
+.vitepress/cache/
+# Copied in by scripts/sync-wasm.mjs (the wasm build, its loaders, emnapi and the demo's samples).
+public/wasm/
+public/samples/
