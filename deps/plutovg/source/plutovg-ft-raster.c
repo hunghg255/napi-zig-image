@@ -60,6 +60,7 @@
 
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <stddef.h>
 
@@ -173,6 +174,9 @@ PVG_FT_END_STMNT
 
     PVG_FT_Raster_Span_Func  render_span;
     void*                render_span_data;
+
+    void**     work;
+    size_t*    work_size;
 
     TArea*     areas;     /* ycount rows of row_cells; column 0 is x = -1 */
     int*       covers;
@@ -1663,17 +1667,32 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
 
       ras.row_cells = row_cells;
       ras.row_words = row_words;
-      /* (the cells are written before they are read: no need to clear them) */
-      cells = malloc( (size_t)( rows * row_cells ) * ( sizeof ( TArea ) + sizeof ( int ) ) );
-      ras.used = (uint64_t*)calloc( (size_t)( rows * row_words ), sizeof ( uint64_t ) );
-      if ( cells == NULL || ras.used == NULL )
+      /* One block: the bitmap (cleared here, and by each sweep), then the */
+      /* cells (written before they are read: not cleared).               */
       {
-        free( cells );
-        free( ras.used );
-        return ErrRaster_OutOfMemory;
+        size_t  used_bytes = (size_t)( rows * row_words ) * sizeof ( uint64_t );
+        size_t  size       = used_bytes + (size_t)( rows * row_cells ) * ( sizeof ( TArea ) + sizeof ( int ) );
+
+
+        if ( ras.work && *ras.work_size >= size )
+          cells = *ras.work;
+        else
+        {
+          cells = malloc( size );
+          if ( cells == NULL )
+            return ErrRaster_OutOfMemory;
+          if ( ras.work )
+          {
+            free( *ras.work );
+            *ras.work      = cells;
+            *ras.work_size = size;
+          }
+        }
+        memset( cells, 0, used_bytes );
+        ras.used   = (uint64_t*)cells;
+        ras.areas  = (TArea*)( (char*)cells + used_bytes );
+        ras.covers = (int*)( ras.areas + rows * row_cells );
       }
-      ras.areas  = (TArea*)cells;
-      ras.covers = (int*)( ras.areas + rows * row_cells );
 
       min   = ras.min_ey;
       max_y = ras.max_ey;
@@ -1693,16 +1712,16 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
 
         if ( gray_convert_glyph_inner( RAS_VAR ) )
         {
-          free( cells );
-          free( ras.used );
+          if ( !ras.work )
+            free( cells );
           return 1;
         }
 
         gray_sweep( RAS_VAR );
       }
 
-      free( cells );
-      free( ras.used );
+      if ( !ras.work )
+        free( cells );
     }
 
     if ( ras.render_span && ras.num_gray_spans > 0 )
@@ -1757,6 +1776,8 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
 
     ras.render_span      = (PVG_FT_Raster_Span_Func)params->gray_spans;
     ras.render_span_data = params->user;
+    ras.work             = params->work;
+    ras.work_size        = params->work_size;
 
     return gray_convert_glyph( RAS_VAR );
   }

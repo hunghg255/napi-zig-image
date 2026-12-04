@@ -9,6 +9,8 @@
 void plutovg_span_buffer_init(plutovg_span_buffer_t* span_buffer)
 {
     plutovg_array_init(span_buffer->spans);
+    span_buffer->raster_work = NULL;
+    span_buffer->raster_work_size = 0;
     plutovg_span_buffer_reset(span_buffer);
 }
 
@@ -43,6 +45,9 @@ void plutovg_span_buffer_reset(plutovg_span_buffer_t* span_buffer)
 void plutovg_span_buffer_destroy(plutovg_span_buffer_t* span_buffer)
 {
     plutovg_array_destroy(span_buffer->spans);
+    free(span_buffer->raster_work);
+    span_buffer->raster_work = NULL;
+    span_buffer->raster_work_size = 0;
 }
 
 void plutovg_span_buffer_copy(plutovg_span_buffer_t* span_buffer, const plutovg_span_buffer_t* source)
@@ -380,6 +385,8 @@ void plutovg_rasterize(plutovg_span_buffer_t* span_buffer, const plutovg_path_t*
     params.gray_spans = spans_generation_callback;
     params.user = span_buffer;
     params.source = outline;
+    params.work = &span_buffer->raster_work;
+    params.work_size = &span_buffer->raster_work_size;
     if(clip_rect) {
         params.flags |= PVG_FT_RASTER_FLAG_CLIP;
         params.clip_box.xMin = (PVG_FT_Pos)clip_rect->x;
