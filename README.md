@@ -110,7 +110,8 @@ Each of these exists in the API and throws or rejects with a clear
 - The binary is about 9-13 MB per target (upstream: about 22 MB); libaom (AV1
   encoder and decoder with its SIMD) is about 5.5-7.8 MB of it, libjxl
   (with libc++) 1.1-1.6 MB, and SVG (lunasvg, plutovg, the Zig front end)
-  about 0.8-1.1 MB.
+  about 0.8-1.1 MB, plus about 1 MB for SVG text (HarfBuzz, SheenBidi and
+  the text layout).
 
 ## SVG
 
@@ -128,14 +129,33 @@ some 60k lines of Rust, so this port splits the work:
   well-formedness, entities, namespaces, its error messages), usvg's root
   checks, size resolution (units, percentages, `viewBox`, content bounding
   box) and element filtering (`switch`, conditional attributes, `a`,
-  unknown and foreign elements, `href` precedence, `<style>` sheets), and a
-  port of svgtypes' color parser for `background`. The document is then
-  written back in a normalized form.
+  unknown and foreign elements, `href` precedence, `<style>` sheets), the
+  whitespace handling of text (`xml:space`) and `tref`, and a port of
+  svgtypes' color parser for `background`. The document is then written
+  back in a normalized form.
 - **In C/C++** (`deps/lunasvg`, `deps/plutovg`): rendering of that
   normalized document with [lunasvg](https://github.com/sammycage/lunasvg)
   (about 9k lines) and [plutovg](https://github.com/sammycage/plutovg),
   with a few small changes so it matches resvg more often (see
   `deps/README.md`).
+- **Text** (`src/c/svg_textlayout.cpp`, `src/c/svg_fontdb.cpp`): a C++ port
+  of usvg's text layout and of fontdb, on
+  [HarfBuzz](https://github.com/harfbuzz/harfbuzz) (shaping, metrics,
+  glyph outlines) and [SheenBidi](https://github.com/Tehreer/SheenBidi)
+  (bidi), replacing lunasvg's text: the same font matching (family names,
+  weight, style, stretch; generic families through fontconfig's aliases on
+  Linux; per-character fallback), kerning, ligatures and complex scripts,
+  bidi reordering, `letter-spacing`, `word-spacing`, `textLength` /
+  `lengthAdjust`, `text-anchor`, `baseline-shift`, `dominant-baseline` /
+  `alignment-baseline`, vertical `writing-mode`, `text-decoration`,
+  `font-variant: small-caps`, `font-stretch`, `font-variation-settings`,
+  `textPath`, `tref`, the `font` shorthand and `paint-order`. Fonts are
+  loaded once per process, as upstream's: on Linux the directories of the
+  fontconfig configuration (`FONTCONFIG_FILE` or `/etc/fonts/fonts.conf`),
+  else `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.fonts` and
+  `~/.local/share/fonts`;
+  `/Library/Fonts`, `/System/Library/Fonts` and `~/Library/Fonts` on macOS;
+  `C:\Windows\Fonts` (and the user's fonts) on Windows.
 
 **Fidelity**, measured against `@napi-rs/image` 1.16.0 itself (per pixel:
 the largest difference of the premultiplied channels; an image *matches*
@@ -144,15 +164,22 @@ below 1%, *near* below 5%):
 
 | Corpus | renderer | match | close | near | differs | errors |
 | --- | --- | --- | --- | --- | --- | --- |
-| resvg's test suite (1817 files) | napi-zig-image | 842 | 70 | 382 | 504 | 19 (same as upstream) |
+| resvg's test suite (1817 files) | napi-zig-image | 1207 | 94 | 56 | 441 | 19 (same as upstream) |
 | | sharp (librsvg) | 999 | 137 | 365 | 297 | 19 |
-| same, without `filters/` and `text/` (1001) | napi-zig-image | 760 | 43 | 45 | 141 | 12 |
+| same, without `filters/` and `text/` (1001) | napi-zig-image | 790 | 43 | 28 | 128 | 12 |
 | | sharp (librsvg) | 799 | 29 | 40 | 121 | 12 |
+| `text/` only (398) | napi-zig-image | 345 | 47 | 3 | 3 | 0 |
+| same, with resvg's test fonts on both sides | napi-zig-image | 342 | 46 | 4 | 6 | 0 |
 | real-world icons and logos (995: gilbarbara/logos, Bootstrap Icons) | napi-zig-image | 979 | 6 | 6 | 4 | 0 |
 | | sharp (librsvg) | 978 | 16 | 1 | 0 | 0 |
 
 The errors are files upstream itself fails on (crashes or hangs in
 recursive references, `feMorphology`) or rejects (invalid size, not UTF-8).
+Both renderers used this machine's fonts (a Linux VM with DejaVu,
+Liberation, FreeFont, Noto Color Emoji and others); the last row points `FONTCONFIG_FILE` at a
+configuration with the fonts of resvg's test suite and its aliases (see
+`bench/README.md`), where only colour-font tests and filters on text
+differ. `bench/svg-fidelity.mjs` makes these measurements.
 `test/svg-parity.test.mjs` checks sizes, errors and backgrounds exactly and
 a set of drawings with the metric above.
 
@@ -166,17 +193,14 @@ a set of drawings with the metric above.
 - **Images**: `<image>` loads PNG, JPEG and GIF (stb_image), from a data
   URL or a file path (relative to the working directory, as upstream);
   WebP and SVG images, which upstream also draws, are skipped.
-- **Text**: rendered with the system fonts through stb_truetype, without
-  shaping (no kerning, ligatures, complex scripts or bidi), `textPath` or
-  `tref`. Fonts are loaded once per process from `/usr/share/fonts` and
-  `/usr/local/share/fonts` (Linux), `/Library/Fonts` and
-  `/System/Library/Fonts` (macOS) and `C:\Windows\Fonts`. `sans-serif`,
-  `serif` and `monospace` (and an unknown family) fall back to DejaVu on
-  Linux and Arial / Times New Roman / Courier New elsewhere. Upstream uses
-  fontdb (fontconfig's aliases on Linux) and harfrust, so glyph shapes
-  and advances usually differ by a few pixels (`text/`: 11 match, 23
-  close, 311 near, 53 differ); text is usually drawn in the same place and
-  size as upstream draws it.
+- **Text**: colour glyphs (COLR, SVG, CBDT and sbix emoji fonts) are not
+  drawn in colour as upstream draws them (only their plain outlines, if
+  any, are filled with the text's paint); `text-rendering: optimizeSpeed` is anti-aliased. Glyph
+  outlines come from HarfBuzz rather than skrifa, so edge pixels differ
+  slightly, more on rotated glyphs (`textPath`). Fonts are matched among
+  the same files as upstream's fontdb, so a font both find renders alike;
+  macOS and Windows have no fontconfig, and fall back to fontdb's defaults
+  (Times New Roman, Arial, Courier New, ...) as upstream does.
 - Anti-aliasing differs slightly (plutovg uses FreeType's rasterizer), so
   edge pixels are not byte-identical; PNGs of the same SVG are therefore
   not byte-identical either.
@@ -300,7 +324,8 @@ library dependency.
 
 `npm run test:wasm` runs the suites with `NAPI_ZIG_IMAGE_FORCE_WASI=error`
 (the WebAssembly build only; `@napi-rs/image`, the reference, stays native):
-307 pass, 22 skipped (the 21 skipped natively on Linux, plus SVG text).
+307 pass, 33 skipped (the 21 skipped natively on Linux, plus the 12 SVG
+text cases).
 
 ## License
 

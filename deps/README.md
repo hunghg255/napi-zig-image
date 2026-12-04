@@ -14,7 +14,9 @@ upstream license file.
 | [libaom](https://aomedia.googlesource.com/aom) ([GitHub mirror](https://github.com/m-ab-s/aom)) | v3.15.3 | `b141d9c45db236335351c8a4b2a14b3ade27c937` | BSD-2-Clause + AOM patent license (`libaom/LICENSE`, `libaom/PATENTS`) | AV1 encode and decode (for AVIF) |
 | [libavif](https://github.com/AOMediaCodec/libavif) | v1.4.2 | `c5240fc79fe5c2407e10afd35f5505ef6333ea49` | BSD-2-Clause (`libavif/LICENSE`) | AVIF container, RGB <-> YUV |
 | [lunasvg](https://github.com/sammycage/lunasvg) | v3.5.0 (master) | `470e78e2953dcf0d4b46322d64eed6ca84156fec` | MIT (`lunasvg/LICENSE`) | SVG parsing, styling and layout (`fromSvg`) |
-| [plutovg](https://github.com/sammycage/plutovg) | v1.3.3 (master) | `557a81886f082cd57532cab0a9880e8393ecf52c` | MIT (`plutovg/LICENSE`); its rasterizer and stroker are FreeType's, under the FTL (`plutovg/source/FTL.TXT`) | 2D rasterization for lunasvg, fonts (stb_truetype) |
+| [plutovg](https://github.com/sammycage/plutovg) | v1.3.3 (master) | `557a81886f082cd57532cab0a9880e8393ecf52c` | MIT (`plutovg/LICENSE`); its rasterizer and stroker are FreeType's, under the FTL (`plutovg/source/FTL.TXT`) | 2D rasterization for lunasvg |
+| [HarfBuzz](https://github.com/harfbuzz/harfbuzz) | 15.2.0 | `ed51d202cfd0c29372d3ee056eb0dc715688a410` | MIT ("Old MIT", `harfbuzz/COPYING`) | SVG text: shaping, font metrics and glyph outlines |
+| [SheenBidi](https://github.com/Tehreer/SheenBidi) | v3.0.0 | `cfe430e7375a7845b679adae9d51dac6deaa8858` | Apache-2.0 (`sheenbidi/LICENSE`) | SVG text: the Unicode bidirectional algorithm |
 | [libjxl](https://github.com/libjxl/libjxl) | v0.13.0 | `5a7da83447212fe4900fc29ce97430b881caa67e` | BSD-3-Clause + patent grant (`libjxl/LICENSE`, `libjxl/PATENTS`) | JPEG XL decode (decoder only) |
 | [Highway](https://github.com/google/highway) | 1.2.0 | `457c891775a7397bdb0376bb1031e6e027af1c48` | Apache-2.0 or BSD-3-Clause (`highway/LICENSE`, `highway/LICENSE-BSD3`) | SIMD for libjxl |
 | [skcms](https://skia.googlesource.com/skcms) | (libjxl's submodule) | `96d9171c94b937a1b5f0293de7309ac16311b722` | BSD-3-Clause (`skcms/LICENSE`) | colour management for libjxl (ICC -> sRGB) |
@@ -68,7 +70,28 @@ upstream license file.
   `napi-zig-image`: `Document::fillBoundingBox()` (the content's bounding
   box without strokes, which usvg uses for the size of a percentage-sized
   root without a `viewBox`), and `Document::loadFromFile()` returns null on
-  WASI (its libc++ has no file streams; nothing calls it).
+  WASI (its libc++ has no file streams; nothing calls it). Text:
+  `svgtextelement.{h,cpp}` is rewritten to collect usvg's text chunks and
+  spans (positions, rotation, fonts, decorations, baseline shifts,
+  `textPath`, ...) and to draw the outlines that `src/c/svg_textlayout.cpp`
+  returns, instead of lunasvg's own layout; the `textPath` element, the
+  text properties lunasvg did not know (`font-stretch`, `font-variant`,
+  `font-kerning`, `font-variation-settings`, `font-optical-sizing`,
+  `text-decoration`, `paint-order`, `kerning`, `startOffset`), the CSS
+  `font` shorthand, usvg's named font sizes (`small`, `larger`, ...) and a
+  `Path` constructor that adopts a plutovg path are added.
+- **HarfBuzz**: `src/hb-nzi.cc`, its amalgamation (`harfbuzz.cc`) without
+  the platform and library backends (CoreText, DirectWrite, FreeType, GLib,
+  Graphite, GDI, Uniscribe, WebAssembly), and the files of `src/` it
+  includes (taken from the compiler's dependency files).
+  `hb-nzi-config.h` (passed as `HB_CONFIG_OVERRIDE_H`) compiles out what SVG
+  text does not use: colour fonts, bitmaps, hinting, vertical metrics,
+  names, the buffer serializer, the fallback shaper. It keeps OpenType and
+  AAT shaping, CFF/CFF2 and TrueType outlines (`hb_font_draw_glyph`) and
+  variable fonts. Built with `-Os` and hidden visibility: about 0.9 MB of
+  the addon.
+- **SheenBidi**: `Headers/` and `Source/`, compiled as one unit
+  (`SB_CONFIG_UNITY`).
 - **plutovg**: `include/` and `source/` (with its bundled stb_truetype /
   stb_image). Local changes, marked `napi-zig-image`: gradient stops are
   interpolated as straight (non-premultiplied) colors, as SVG and resvg do
@@ -78,7 +101,8 @@ upstream license file.
   (`plutovg-path.c`), so that dash patterns line up with resvg's, and the
   font and glyph caches are locked with a pthread mutex on POSIX
   (`plutovg-font.c`; upstream only locks on Windows or with C11
-  `threads.h`).
+  `threads.h`). (Its font code is no longer used: SVG text goes through
+  HarfBuzz.)
 
 - **libjxl**: the public headers (`lib/include/jxl`), the 76 sources of
   the decoder (`JPEGXL_INTERNAL_DEC_SOURCES` plus `cms/jxl_cms.cc`) and the
