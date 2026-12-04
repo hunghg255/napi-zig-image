@@ -38,6 +38,7 @@ ElementID elementid(std::string_view name)
         {"svg", ElementID::Svg},
         {"symbol", ElementID::Symbol},
         {"text", ElementID::Text},
+        {"textPath", ElementID::TextPath},
         {"tspan", ElementID::Tspan},
         {"use", ElementID::Use}
     };
@@ -116,6 +117,8 @@ std::unique_ptr<SVGElement> SVGElement::create(Document* document, ElementID id)
         return std::make_unique<SVGTextElement>(document);
     case ElementID::Tspan:
         return std::make_unique<SVGTSpanElement>(document);
+    case ElementID::TextPath:
+        return std::make_unique<SVGTextPathElement>(document);
     default:
         assert(false);
     }
@@ -806,6 +809,7 @@ inline bool isDisallowedElement(const SVGElement* element)
     case ElementID::Svg:
     case ElementID::Symbol:
     case ElementID::Text:
+    case ElementID::TextPath:
     case ElementID::Tspan:
     case ElementID::Use:
         return false;

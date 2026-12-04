@@ -1,6 +1,7 @@
 # Benchmarks
 
-Two scripts, both comparing against `@napi-rs/image@1.16.0` and `sharp`:
+Two scripts, both comparing against `@napi-rs/image@1.16.0` and `sharp`
+(and `svg-fidelity.mjs`, the SVG rendering comparison, below):
 
 - `bench.mjs`: a port of upstream's `bench/bench.mjs`. It measures the
   throughput of a whole pipeline (decode, EXIF rotate, resize, encode), with
@@ -114,6 +115,12 @@ Rendering (lunasvg + plutovg) is slightly faster than resvg. plutovg's
 anti-aliased edges have more distinct values than tiny-skia's, so the PNG
 is larger (upstream's own pixels encode to about 53 KB here).
 
+Text is laid out the way usvg lays it out (HarfBuzz shaping); that costs
+about as much as upstream's layout (1-2 ms for 15 lines of text), but
+plutovg fills the many small glyph curves more slowly than tiny-skia: 15
+lines of 14 px text at 1600x1200 take about 75-80 ms here against 40-45 ms
+upstream (as before the text port: the rasterization did not change).
+
 ### Optimizers (`micro.mjs`, `BENCH_TIME=1500`, median)
 
 Same inputs. `losslessCompressPng` and `pngQuantize` use several threads on
@@ -188,6 +195,39 @@ transcode.
   this port uses mozjpeg with its default (maximum compression) profile, with
   trellis quantisation. It is slower but its output is about 36% smaller at
   quality 75 and close to sharp's mozjpeg output.
+
+## SVG fidelity (`svg-fidelity.mjs`)
+
+The numbers of the README's Fidelity table: every SVG under a directory is
+rendered by `@napi-rs/image` (the reference, cached) and by this package,
+one child process per file (30 s limit), and classified by the share of
+pixels whose largest premultiplied channel difference is above 32.
+
+```sh
+git clone https://github.com/linebender/resvg   # the test suite: crates/resvg/tests/tests
+node bench/svg-fidelity.mjs refs    resvg/crates/resvg/tests/tests /tmp/refs
+node bench/svg-fidelity.mjs compare resvg/crates/resvg/tests/tests /tmp/refs out.json [--only=text]
+```
+
+Both sides find fonts through fontconfig on Linux, so `FONTCONFIG_FILE`
+selects the same fonts for both. resvg's own tests use the fonts in
+`crates/resvg/tests/fonts` with these generic families; to measure with
+them, write a `fonts.conf` like the one below and set
+`FONTCONFIG_FILE=/path/to/fonts.conf` for both the `refs` and the
+`compare` run (the references must be made with the same fonts):
+
+```xml
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+  <dir>/path/to/resvg/crates/resvg/tests/fonts</dir>
+  <alias><family>serif</family><prefer><family>Noto Serif</family></prefer></alias>
+  <alias><family>sans-serif</family><prefer><family>Noto Sans</family></prefer></alias>
+  <alias><family>cursive</family><prefer><family>Yellowtail</family></prefer></alias>
+  <alias><family>fantasy</family><prefer><family>Sedgwick Ave Display</family></prefer></alias>
+  <alias><family>monospace</family><prefer><family>Noto Mono</family></prefer></alias>
+</fontconfig>
+```
 
 ## WebAssembly (`wasm.mjs`)
 

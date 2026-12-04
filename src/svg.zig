@@ -168,7 +168,7 @@ pub fn render(input: []const u8, background: ?[]const u8, failure: *Failure) err
     const size = usvg.resolveSize(&doc, root) orelse return fail(failure, "SVG has an invalid size", .{});
 
     var out: std.Io.Writer.Allocating = .init(arena);
-    usvg.serialize(&doc, root, .{ .size = if (size.from_bbox) null else size }, &out.writer) catch return outOfMemory(failure);
+    usvg.serialize(&doc, root, .{ .size = if (size.from_bbox) null else size, .allocator = arena }, &out.writer) catch return outOfMemory(failure);
     const normalized = out.written();
 
     const lunadoc = nzi_svg_parse(normalized.ptr, normalized.len) orelse
