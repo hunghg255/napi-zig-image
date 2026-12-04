@@ -80,9 +80,10 @@ typedef ptrdiff_t  PVG_FT_PtrDist;
 /* sorted linked lists in a small pool. Finding a cell was a walk along   */
 /* its row, slow on wide paths such as a line of text, and a full pool    */
 /* split the band and decomposed the outline again for each half. A band  */
-/* now holds up to this many cells; the cells, and so the spans, are the  */
-/* same as before.                                                         */
-#define PVG_FT_BAND_CELLS (1L << 20)
+/* now holds up to this many cells (1 MB: a band touches few pages, and   */
+/* a line of text fits in one); the cells, and so the spans, are the same */
+/* as before.                                                              */
+#define PVG_FT_BAND_CELLS (1L << 16)
 
 #define RAS_ARG   PWorker  worker
 #define RAS_ARG_  PWorker  worker,
@@ -143,6 +144,13 @@ PVG_FT_END_STMNT
   typedef long   TPos;     /* sub-pixel coordinate              */
   typedef long   TArea ;   /* cell areas, coordinate products   */
 
+  typedef struct  TCell_
+  {
+    TArea  area;
+    int    cover;
+
+  } TCell;
+
   /* maximal number of gray spans in a call to the span callback */
 #define PVG_FT_MAX_GRAY_SPANS  256
 
@@ -178,8 +186,7 @@ PVG_FT_END_STMNT
     void**     work;
     size_t*    work_size;
 
-    TArea*     areas;     /* ycount rows of row_cells; column 0 is x = -1 */
-    int*       covers;
+    TCell*     cells;     /* ycount rows of row_cells; column 0 is x = -1 */
     uint64_t*  used;      /* ycount rows of row_words bits */
     long       row_cells;
     long       row_words;
@@ -269,14 +276,14 @@ PVG_FT_END_STMNT
       bit   = (uint64_t)1 << ( col & 63 );
       if ( *word & bit )
       {
-        ras.areas[index]  += ras.area;
-        ras.covers[index] += ras.cover;
+        ras.cells[index].area  += ras.area;
+        ras.cells[index].cover += ras.cover;
       }
       else
       {
-        *word             |= bit;
-        ras.areas[index]   = ras.area;
-        ras.covers[index]  = ras.cover;
+        *word                   |= bit;
+        ras.cells[index].area    = ras.area;
+        ras.cells[index].cover   = ras.cover;
       }
       ras.num_cells++;
     }
@@ -1254,8 +1261,7 @@ PVG_FT_END_STMNT
     for ( yindex = 0; yindex < ras.ycount; yindex++ )
     {
       uint64_t*  used   = ras.used + (long)yindex * ras.row_words;
-      TArea*     areas  = ras.areas + (long)yindex * ras.row_cells;
-      int*       covers = ras.covers + (long)yindex * ras.row_cells;
+      TCell*     cells  = ras.cells + (long)yindex * ras.row_cells;
       TCoord     cover  = 0;
       TCoord     x      = 0;
       long       w;
@@ -1283,8 +1289,8 @@ PVG_FT_END_STMNT
             gray_hline( RAS_VAR_ x, yindex, cover * ( ONE_PIXEL * 2 ),
                         cell_x - x );
 
-          cover += covers[col];
-          area   = cover * ( ONE_PIXEL * 2 ) - areas[col];
+          cover += cells[col].cover;
+          area   = cover * ( ONE_PIXEL * 2 ) - cells[col].area;
 
           if ( area != 0 && cell_x >= 0 )
             gray_hline( RAS_VAR_ cell_x, yindex, area, 1 );
@@ -1671,7 +1677,7 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
       /* cells (written before they are read: not cleared).               */
       {
         size_t  used_bytes = (size_t)( rows * row_words ) * sizeof ( uint64_t );
-        size_t  size       = used_bytes + (size_t)( rows * row_cells ) * ( sizeof ( TArea ) + sizeof ( int ) );
+        size_t  size       = used_bytes + (size_t)( rows * row_cells ) * sizeof ( TCell );
 
 
         if ( ras.work && *ras.work_size >= size )
@@ -1690,8 +1696,7 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
         }
         memset( cells, 0, used_bytes );
         ras.used   = (uint64_t*)cells;
-        ras.areas  = (TArea*)( (char*)cells + used_bytes );
-        ras.covers = (int*)( ras.areas + rows * row_cells );
+        ras.cells  = (TCell*)( (char*)cells + used_bytes );
       }
 
       min   = ras.min_ey;
