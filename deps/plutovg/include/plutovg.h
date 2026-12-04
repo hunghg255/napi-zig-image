@@ -1320,7 +1320,11 @@ PLUTOVG_API void plutovg_convert_rgba_to_argb(unsigned char* dst, const unsigned
  */
 typedef enum {
     PLUTOVG_TEXTURE_TYPE_PLAIN, ///< Plain texture.
-    PLUTOVG_TEXTURE_TYPE_TILED ///< Tiled texture.
+    PLUTOVG_TEXTURE_TYPE_TILED, ///< Tiled texture.
+    // napi-zig-image: a plain texture sampled as tiny-skia's `Pattern` with
+    // `SpreadMode::Pad` and bilinear or bicubic filtering.
+    PLUTOVG_TEXTURE_TYPE_PLAIN_BILINEAR,
+    PLUTOVG_TEXTURE_TYPE_PLAIN_BICUBIC
 } plutovg_texture_type_t;
 
 /**
@@ -1465,7 +1469,26 @@ typedef enum {
     PLUTOVG_OPERATOR_DST_OUT,     ///< Destination outside source.
     PLUTOVG_OPERATOR_SRC_ATOP,    ///< Source atop destination (source shown over destination but only in the destination's bounds).
     PLUTOVG_OPERATOR_DST_ATOP,    ///< Destination atop source (destination shown over source but only in the source's bounds).
-    PLUTOVG_OPERATOR_XOR          ///< Source and destination are combined, but their overlapping regions are cleared.
+    PLUTOVG_OPERATOR_XOR,         ///< Source and destination are combined, but their overlapping regions are cleared.
+    // napi-zig-image: the W3C compositing blend modes (premultiplied, as Skia
+    // and tiny-skia implement them) and `plus`, for `mix-blend-mode`,
+    // `feBlend` and `feComposite`.
+    PLUTOVG_OPERATOR_PLUS,
+    PLUTOVG_OPERATOR_MULTIPLY,
+    PLUTOVG_OPERATOR_SCREEN,
+    PLUTOVG_OPERATOR_OVERLAY,
+    PLUTOVG_OPERATOR_DARKEN,
+    PLUTOVG_OPERATOR_LIGHTEN,
+    PLUTOVG_OPERATOR_COLOR_DODGE,
+    PLUTOVG_OPERATOR_COLOR_BURN,
+    PLUTOVG_OPERATOR_HARD_LIGHT,
+    PLUTOVG_OPERATOR_SOFT_LIGHT,
+    PLUTOVG_OPERATOR_DIFFERENCE,
+    PLUTOVG_OPERATOR_EXCLUSION,
+    PLUTOVG_OPERATOR_HUE,
+    PLUTOVG_OPERATOR_SATURATION,
+    PLUTOVG_OPERATOR_COLOR,
+    PLUTOVG_OPERATOR_LUMINOSITY
 } plutovg_operator_t;
 
 /**

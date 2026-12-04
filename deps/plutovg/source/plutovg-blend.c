@@ -437,6 +437,179 @@ static void composition_solid_xor(uint32_t* dest, int length, uint32_t color, ui
     }
 }
 
+
+// napi-zig-image: blend modes, in floats on premultiplied colors, with the
+// formulas of tiny-skia's high-precision pipeline (Skia's).
+static inline float bm_inv(float v) { return 1.f - v; }
+
+static inline float bm_separable(int op, float s, float d, float sa, float da)
+{
+    switch(op) {
+    case PLUTOVG_OPERATOR_MULTIPLY: return s * bm_inv(da) + d * bm_inv(sa) + s * d;
+    case PLUTOVG_OPERATOR_SCREEN: return s + d - s * d;
+    case PLUTOVG_OPERATOR_DARKEN: return s + d - fmaxf(s * da, d * sa);
+    case PLUTOVG_OPERATOR_LIGHTEN: return s + d - fminf(s * da, d * sa);
+    case PLUTOVG_OPERATOR_DIFFERENCE: return s + d - 2.f * fminf(s * da, d * sa);
+    case PLUTOVG_OPERATOR_EXCLUSION: return s + d - 2.f * s * d;
+    case PLUTOVG_OPERATOR_COLOR_BURN:
+        if(d == da) return d + s * bm_inv(da);
+        if(s == 0.f) return d * bm_inv(sa);
+        return sa * (da - fminf(da, (da - d) * sa / s)) + s * bm_inv(da) + d * bm_inv(sa);
+    case PLUTOVG_OPERATOR_COLOR_DODGE:
+        if(d == 0.f) return s * bm_inv(da);
+        if(s == sa) return s + d * bm_inv(sa);
+        return sa * fminf(da, (d * sa) / (sa - s)) + s * bm_inv(da) + d * bm_inv(sa);
+    case PLUTOVG_OPERATOR_HARD_LIGHT:
+        return s * bm_inv(da) + d * bm_inv(sa) + (2.f * s <= sa ? 2.f * s * d : sa * da - 2.f * (da - d) * (sa - s));
+    case PLUTOVG_OPERATOR_OVERLAY:
+        return s * bm_inv(da) + d * bm_inv(sa) + (2.f * d <= da ? 2.f * s * d : sa * da - 2.f * (da - d) * (sa - s));
+    case PLUTOVG_OPERATOR_SOFT_LIGHT: {
+        float m = da > 0.f ? d / da : 0.f;
+        float s2 = 2.f * s;
+        float m4 = 4.f * m;
+        float dark_src = d * (sa + (s2 - sa) * (1.f - m));
+        float dark_dst = (m4 * m4 + m4) * (m - 1.f) + 7.f * m;
+        float lite_dst = sqrtf(m) - m;
+        float lite_src = d * sa + da * (s2 - sa) * (4.f * d <= da ? dark_dst : lite_dst);
+        return s * bm_inv(da) + d * bm_inv(sa) + (s2 <= sa ? dark_src : lite_src);
+    }
+    default: return s + d * bm_inv(sa);
+    }
+}
+
+static inline float bm_lum(float r, float g, float b) { return r * 0.30f + g * 0.59f + b * 0.11f; }
+static inline float bm_sat(float r, float g, float b) { return fmaxf(r, fmaxf(g, b)) - fminf(r, fminf(g, b)); }
+
+static inline void bm_set_sat(float* r, float* g, float* b, float s)
+{
+    float mn = fminf(*r, fminf(*g, *b));
+    float mx = fmaxf(*r, fmaxf(*g, *b));
+    float sat = mx - mn;
+    *r = sat == 0.f ? 0.f : (*r - mn) * s / sat;
+    *g = sat == 0.f ? 0.f : (*g - mn) * s / sat;
+    *b = sat == 0.f ? 0.f : (*b - mn) * s / sat;
+}
+
+static inline void bm_set_lum(float* r, float* g, float* b, float l)
+{
+    float diff = l - bm_lum(*r, *g, *b);
+    *r += diff;
+    *g += diff;
+    *b += diff;
+}
+
+static inline float bm_clip(float c, float mn, float mx, float l, float a)
+{
+    if(!(mx >= 0.f)) c = l + (c - l) * l / (l - mn);
+    if(mx > a) c = l + (c - l) * (a - l) / (mx - l);
+    return fmaxf(c, 0.f);
+}
+
+static inline void bm_clip_color(float* r, float* g, float* b, float a)
+{
+    float mn = fminf(*r, fminf(*g, *b));
+    float mx = fmaxf(*r, fmaxf(*g, *b));
+    float l = bm_lum(*r, *g, *b);
+    *r = bm_clip(*r, mn, mx, l, a);
+    *g = bm_clip(*g, mn, mx, l, a);
+    *b = bm_clip(*b, mn, mx, l, a);
+}
+
+static inline uint32_t bm_pack(float r, float g, float b, float a)
+{
+    a = plutovg_clamp(a, 0.f, 1.f);
+    r = plutovg_clamp(r, 0.f, a);
+    g = plutovg_clamp(g, 0.f, a);
+    b = plutovg_clamp(b, 0.f, a);
+    return ((uint32_t)(a * 255.f + 0.5f) << 24) | ((uint32_t)(r * 255.f + 0.5f) << 16) | ((uint32_t)(g * 255.f + 0.5f) << 8) | (uint32_t)(b * 255.f + 0.5f);
+}
+
+static uint32_t bm_blend_pixel(int op, uint32_t src, uint32_t dst)
+{
+    if(op == PLUTOVG_OPERATOR_PLUS) {
+        uint32_t a = plutovg_min(plutovg_alpha(src) + plutovg_alpha(dst), 255);
+        uint32_t r = plutovg_min(plutovg_red(src) + plutovg_red(dst), 255);
+        uint32_t g = plutovg_min(plutovg_green(src) + plutovg_green(dst), 255);
+        uint32_t b = plutovg_min(plutovg_blue(src) + plutovg_blue(dst), 255);
+        return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    if(src == 0) return dst;
+    const float k = 1.f / 255.f;
+    float r = plutovg_red(src) * k, g = plutovg_green(src) * k, b = plutovg_blue(src) * k, a = plutovg_alpha(src) * k;
+    float dr = plutovg_red(dst) * k, dg = plutovg_green(dst) * k, db = plutovg_blue(dst) * k, da = plutovg_alpha(dst) * k;
+    if(op < PLUTOVG_OPERATOR_HUE) {
+        return bm_pack(bm_separable(op, r, dr, a, da), bm_separable(op, g, dg, a, da), bm_separable(op, b, db, a, da), da * bm_inv(a) + a);
+    }
+
+    float rr, gg, bb;
+    switch(op) {
+    case PLUTOVG_OPERATOR_HUE:
+        rr = r * a; gg = g * a; bb = b * a;
+        bm_set_sat(&rr, &gg, &bb, bm_sat(dr, dg, db) * a);
+        bm_set_lum(&rr, &gg, &bb, bm_lum(dr, dg, db) * a);
+        break;
+    case PLUTOVG_OPERATOR_SATURATION:
+        rr = dr * a; gg = dg * a; bb = db * a;
+        bm_set_sat(&rr, &gg, &bb, bm_sat(r, g, b) * da);
+        bm_set_lum(&rr, &gg, &bb, bm_lum(dr, dg, db) * a);
+        break;
+    case PLUTOVG_OPERATOR_COLOR:
+        rr = r * da; gg = g * da; bb = b * da;
+        bm_set_lum(&rr, &gg, &bb, bm_lum(dr, dg, db) * a);
+        break;
+    default:
+        rr = dr * a; gg = dg * a; bb = db * a;
+        bm_set_lum(&rr, &gg, &bb, bm_lum(r, g, b) * da);
+        break;
+    }
+
+    bm_clip_color(&rr, &gg, &bb, a * da);
+    return bm_pack(r * bm_inv(da) + dr * bm_inv(a) + rr, g * bm_inv(da) + dg * bm_inv(a) + gg, b * bm_inv(da) + db * bm_inv(a) + bb, a + da - a * da);
+}
+
+static inline void composition_blend_mode(int op, uint32_t* dest, int length, const uint32_t* src, uint32_t const_alpha)
+{
+    for(int i = 0; i < length; i++) {
+        uint32_t s = const_alpha == 255 ? src[i] : BYTE_MUL(src[i], const_alpha);
+        dest[i] = bm_blend_pixel(op, s, dest[i]);
+    }
+}
+
+static inline void composition_solid_blend_mode(int op, uint32_t* dest, int length, uint32_t color, uint32_t const_alpha)
+{
+    uint32_t s = const_alpha == 255 ? color : BYTE_MUL(color, const_alpha);
+    for(int i = 0; i < length; i++) {
+        dest[i] = bm_blend_pixel(op, s, dest[i]);
+    }
+}
+
+#define BLEND_MODE_FUNCTIONS(name, op) \
+    static void composition_##name(uint32_t* dest, int length, const uint32_t* src, uint32_t const_alpha) { composition_blend_mode(op, dest, length, src, const_alpha); } \
+    static void composition_solid_##name(uint32_t* dest, int length, uint32_t color, uint32_t const_alpha) { composition_solid_blend_mode(op, dest, length, color, const_alpha); }
+
+BLEND_MODE_FUNCTIONS(plus, PLUTOVG_OPERATOR_PLUS)
+BLEND_MODE_FUNCTIONS(multiply, PLUTOVG_OPERATOR_MULTIPLY)
+BLEND_MODE_FUNCTIONS(screen, PLUTOVG_OPERATOR_SCREEN)
+BLEND_MODE_FUNCTIONS(overlay, PLUTOVG_OPERATOR_OVERLAY)
+BLEND_MODE_FUNCTIONS(darken, PLUTOVG_OPERATOR_DARKEN)
+BLEND_MODE_FUNCTIONS(lighten, PLUTOVG_OPERATOR_LIGHTEN)
+BLEND_MODE_FUNCTIONS(color_dodge, PLUTOVG_OPERATOR_COLOR_DODGE)
+BLEND_MODE_FUNCTIONS(color_burn, PLUTOVG_OPERATOR_COLOR_BURN)
+BLEND_MODE_FUNCTIONS(hard_light, PLUTOVG_OPERATOR_HARD_LIGHT)
+BLEND_MODE_FUNCTIONS(soft_light, PLUTOVG_OPERATOR_SOFT_LIGHT)
+BLEND_MODE_FUNCTIONS(difference, PLUTOVG_OPERATOR_DIFFERENCE)
+BLEND_MODE_FUNCTIONS(exclusion, PLUTOVG_OPERATOR_EXCLUSION)
+BLEND_MODE_FUNCTIONS(hue, PLUTOVG_OPERATOR_HUE)
+BLEND_MODE_FUNCTIONS(saturation, PLUTOVG_OPERATOR_SATURATION)
+BLEND_MODE_FUNCTIONS(color, PLUTOVG_OPERATOR_COLOR)
+BLEND_MODE_FUNCTIONS(luminosity, PLUTOVG_OPERATOR_LUMINOSITY)
+
+#define BLEND_MODE_TABLE(prefix) \
+    prefix##plus, prefix##multiply, prefix##screen, prefix##overlay, prefix##darken, prefix##lighten, \
+    prefix##color_dodge, prefix##color_burn, prefix##hard_light, prefix##soft_light, prefix##difference, \
+    prefix##exclusion, prefix##hue, prefix##saturation, prefix##color, prefix##luminosity
+
 typedef void(*composition_solid_function_t)(uint32_t* dest, int length, uint32_t color, uint32_t const_alpha);
 
 static const composition_solid_function_t composition_solid_table[] = {
@@ -451,7 +624,8 @@ static const composition_solid_function_t composition_solid_table[] = {
     composition_solid_destination_out,
     composition_solid_source_atop,
     composition_solid_destination_atop,
-    composition_solid_xor
+    composition_solid_xor,
+    BLEND_MODE_TABLE(composition_solid_)
 };
 
 static void composition_clear(uint32_t* dest, int length, const uint32_t* src, uint32_t const_alpha)
@@ -646,7 +820,8 @@ static const composition_function_t composition_table[] = {
     composition_destination_out,
     composition_source_atop,
     composition_destination_atop,
-    composition_xor
+    composition_xor,
+    BLEND_MODE_TABLE(composition_)
 };
 
 static void blend_solid(plutovg_surface_t* surface, plutovg_operator_t op, uint32_t solid, const plutovg_span_buffer_t* span_buffer)
@@ -810,6 +985,121 @@ static void blend_transformed_argb(plutovg_surface_t* surface, plutovg_operator_
 
             func(target, l, buffer, coverage);
             target += l;
+            length -= l;
+        }
+
+        ++spans;
+    }
+}
+
+// napi-zig-image: tiny-skia's highp `bilinear` / `bicubic` stages with
+// `SpreadMode::Pad` (coordinates clamped to the image), then `clamp_0` and
+// `clamp_a` for bicubic, stored as 8-bit premultiplied ARGB.
+static inline float filtered_bicubic_near(float t)
+{
+    return t * (t * ((-21.f / 18.f) * t + 27.f / 18.f) + 9.f / 18.f) + 1.f / 18.f;
+}
+
+static inline float filtered_bicubic_far(float t)
+{
+    return (t * t) * ((7.f / 18.f) * t - 6.f / 18.f);
+}
+
+static inline uint32_t filtered_sample(const texture_data_t* texture, float x, float y)
+{
+    // Exclusive -> inclusive, as tiny-skia's `gather_ix`.
+    float w = nextafterf((float)texture->width, 0.f);
+    float h = nextafterf((float)texture->height, 0.f);
+    x = x > 0.f ? (x < w ? x : w) : 0.f;
+    y = y > 0.f ? (y < h ? y : h) : 0.f;
+    return ((const uint32_t*)(texture->data + (int)y * texture->stride))[(int)x];
+}
+
+static uint32_t filtered_pixel(const texture_data_t* texture, float x, float y, bool bicubic)
+{
+    float fx = (x + 0.5f) - floorf(x + 0.5f);
+    float fy = (y + 0.5f) - floorf(y + 0.5f);
+    float wx[4], wy[4];
+    int n;
+    float start;
+    if(bicubic) {
+        wx[0] = filtered_bicubic_far(1.f - fx);
+        wx[1] = filtered_bicubic_near(1.f - fx);
+        wx[2] = filtered_bicubic_near(fx);
+        wx[3] = filtered_bicubic_far(fx);
+        wy[0] = filtered_bicubic_far(1.f - fy);
+        wy[1] = filtered_bicubic_near(1.f - fy);
+        wy[2] = filtered_bicubic_near(fy);
+        wy[3] = filtered_bicubic_far(fy);
+        n = 4;
+        start = -1.5f;
+    } else {
+        wx[0] = 1.f - fx;
+        wx[1] = fx;
+        wy[0] = 1.f - fy;
+        wy[1] = fy;
+        n = 2;
+        start = -0.5f;
+    }
+
+    float r = 0.f, g = 0.f, b = 0.f, a = 0.f;
+    float sy = y + start;
+    for(int j = 0; j < n; j++) {
+        float sx = x + start;
+        for(int i = 0; i < n; i++) {
+            uint32_t p = filtered_sample(texture, sx, sy);
+            float weight = wx[i] * wy[j];
+            r += weight * (float)((p >> 16) & 0xff);
+            g += weight * (float)((p >> 8) & 0xff);
+            b += weight * (float)(p & 0xff);
+            a += weight * (float)(p >> 24);
+            sx += 1.f;
+        }
+
+        sy += 1.f;
+    }
+
+    // clamp_0 and clamp_a: [0, 1], in 0..255 here.
+    r = plutovg_clamp(r, 0.f, 255.f);
+    g = plutovg_clamp(g, 0.f, 255.f);
+    b = plutovg_clamp(b, 0.f, 255.f);
+    a = plutovg_clamp(a, 0.f, 255.f);
+    uint32_t ia = (uint32_t)(a + 0.5f);
+    uint32_t ir = (uint32_t)(r + 0.5f);
+    uint32_t ig = (uint32_t)(g + 0.5f);
+    uint32_t ib = (uint32_t)(b + 0.5f);
+    // Keep the result premultiplied.
+    if(ir > ia) ir = ia;
+    if(ig > ia) ig = ia;
+    if(ib > ia) ib = ia;
+    return (ia << 24) | (ir << 16) | (ig << 8) | ib;
+}
+
+static void blend_transformed_filtered_argb(plutovg_surface_t* surface, plutovg_operator_t op, const texture_data_t* texture, const plutovg_span_buffer_t* span_buffer, bool bicubic)
+{
+    composition_function_t func = composition_table[op];
+    uint32_t buffer[BUFFER_SIZE];
+
+    int count = span_buffer->spans.size;
+    const plutovg_span_t* spans = span_buffer->spans.data;
+    while(count--) {
+        uint32_t* target = (uint32_t*)(surface->data + spans->y * surface->stride) + spans->x;
+        const float cy = spans->y + 0.5f;
+        int px = spans->x;
+        int length = spans->len;
+        const int coverage = (spans->coverage * texture->const_alpha) >> 8;
+        while(length) {
+            int l = plutovg_min(length, BUFFER_SIZE);
+            for(int i = 0; i < l; i++) {
+                const float cx = px + i + 0.5f;
+                float x = texture->matrix.a * cx + texture->matrix.c * cy + texture->matrix.e;
+                float y = texture->matrix.b * cx + texture->matrix.d * cy + texture->matrix.f;
+                buffer[i] = filtered_pixel(texture, x, y, bicubic);
+            }
+
+            func(target, l, buffer, coverage);
+            target += l;
+            px += l;
             length -= l;
         }
 
@@ -1109,6 +1399,17 @@ static void plutovg_blend_texture(plutovg_canvas_t* canvas, const plutovg_textur
     if(!plutovg_matrix_invert(&data.matrix, &data.matrix))
         return;
     const plutovg_matrix_t* matrix = &data.matrix;
+    if(texture->type == PLUTOVG_TEXTURE_TYPE_PLAIN_BILINEAR || texture->type == PLUTOVG_TEXTURE_TYPE_PLAIN_BICUBIC) {
+        // As tiny-skia: a translation samples the nearest pixel.
+        if(!(matrix->a == 1 && matrix->b == 0 && matrix->c == 0 && matrix->d == 1)) {
+            blend_transformed_filtered_argb(canvas->surface, state->op, &data, span_buffer, texture->type == PLUTOVG_TEXTURE_TYPE_PLAIN_BICUBIC);
+        } else {
+            blend_transformed_argb(canvas->surface, state->op, &data, span_buffer);
+        }
+
+        return;
+    }
+
     if(matrix->a == 1 && matrix->b == 0 && matrix->c == 0 && matrix->d == 1) {
         if(texture->type == PLUTOVG_TEXTURE_TYPE_PLAIN) {
             blend_untransformed_argb(canvas->surface, state->op, &data, span_buffer);
