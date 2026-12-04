@@ -88,6 +88,32 @@ enum class ElementID : uint8_t {
     ClipPath,
     Defs,
     Ellipse,
+    FeBlend,
+    FeColorMatrix,
+    FeComponentTransfer,
+    FeComposite,
+    FeConvolveMatrix,
+    FeDiffuseLighting,
+    FeDisplacementMap,
+    FeDistantLight,
+    FeDropShadow,
+    FeFlood,
+    FeFuncA,
+    FeFuncB,
+    FeFuncG,
+    FeFuncR,
+    FeGaussianBlur,
+    FeImage,
+    FeMerge,
+    FeMergeNode,
+    FeMorphology,
+    FeOffset,
+    FePointLight,
+    FeSpecularLighting,
+    FeSpotLight,
+    FeTile,
+    FeTurbulence,
+    Filter,
     G,
     Image,
     Line,
@@ -122,6 +148,9 @@ class SVGLayoutState;
 class SVGRenderState;
 
 extern const std::string emptyString;
+
+// napi-zig-image: the image of a data URL or a file (used by `feImage` too).
+Bitmap loadImageResource(const std::string& href);
 
 class SVGElement : public SVGNode {
 public:
@@ -198,9 +227,27 @@ public:
     const SVGMaskElement* masker() const { return m_masker; }
     float opacity() const { return m_opacity; }
 
+    // napi-zig-image: `filter` (its raw value), `mix-blend-mode` (a
+    // plutovg_operator_t) and `isolation`.
+    const std::string& filter() const { return m_filter; }
+    bool hasFilter() const { return !m_filter.empty() && m_filter != "none"; }
+    void clearFilter() { m_filter.clear(); }
+    int blendMode() const { return m_blendMode; }
+    bool isolate() const { return m_isolate; }
+    int imageRendering() const { return m_imageRendering; }
+    const Color& color() const { return m_color; }
+    // The union of the regions of this element's filters in its user space,
+    // or Rect::Invalid.
+    Rect filterBoundingBox() const;
+
     bool isElement() const final { return true; }
 
 private:
+    std::string m_filter;
+    int m_blendMode = PLUTOVG_OPERATOR_SRC_OVER;
+    bool m_isolate = false;
+    int m_imageRendering = 0;
+    Color m_color = Color::Black;
     mutable Rect m_paintBoundingBox = Rect::Invalid;
     const SVGClipPathElement* m_clipper = nullptr;
     const SVGMaskElement* m_masker = nullptr;

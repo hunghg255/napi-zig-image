@@ -2,6 +2,9 @@
 #define LUNASVG_SVGRENDERSTATE_H
 
 #include "svgelement.h"
+#include "svgfilterelement.h"
+
+#include <vector>
 
 namespace lunasvg {
 
@@ -17,6 +20,10 @@ public:
         : m_clipper(clipper), m_masker(masker), m_opacity(opacity)
     {}
 
+    // napi-zig-image: `filter`, `mix-blend-mode` and `isolation`.
+    bool hasFilter() const { return m_hasFilter; }
+    int blendMode() const { return m_blendMode; }
+
     bool requiresCompositing(SVGRenderMode mode) const;
     const SVGClipPathElement* clipper() const { return m_clipper; }
     const SVGMaskElement* masker() const { return m_masker; }
@@ -26,6 +33,9 @@ private:
     const SVGClipPathElement* m_clipper;
     const SVGMaskElement* m_masker;
     const float m_opacity;
+    bool m_hasFilter = false;
+    int m_blendMode = PLUTOVG_OPERATOR_SRC_OVER;
+    bool m_isolate = false;
 };
 
 class SVGRenderState {
@@ -57,9 +67,16 @@ public:
     void endGroup(const SVGBlendInfo& blendInfo);
 
 private:
+    bool beginFilterGroup();
+
     const SVGElement* m_element;
     const SVGRenderState* m_parent;
-    const Transform m_currentTransform;
+    // napi-zig-image: not const, a filtered group's layer has its own
+    // (rotation-free) transform.
+    Transform m_currentTransform;
+    std::vector<Filter> m_filters;
+    Transform m_layerTransform;
+    bool m_skip = false;
     const SVGRenderMode m_mode;
     std::shared_ptr<Canvas> m_canvas;
 };

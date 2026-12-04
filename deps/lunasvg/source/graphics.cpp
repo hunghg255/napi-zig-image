@@ -1,6 +1,7 @@
 #include "graphics.h"
 #include "lunasvg.h"
 
+#include <algorithm>
 #include <cfloat>
 #include <cmath>
 
@@ -287,13 +288,101 @@ void Path::reset()
     }
 }
 
+namespace {
+
+// napi-zig-image: the tight bounds of a path, with the curves' extrema (as
+// tiny-skia's `compute_tight_bounds`, which usvg uses for bounding boxes),
+// not the control points.
+struct TightBounds {
+    plutovg_point_t current = {0, 0};
+    bool empty = true;
+    float x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+
+    void add(float x, float y)
+    {
+        if(empty) {
+            x1 = x2 = x;
+            y1 = y2 = y;
+            empty = false;
+            return;
+        }
+
+        x1 = std::min(x1, x);
+        y1 = std::min(y1, y);
+        x2 = std::max(x2, x);
+        y2 = std::max(y2, y);
+    }
+};
+
+// The parameters in (0, 1) where the derivative of a cubic is zero.
+int cubicExtrema(float a, float b, float c, float d, float t[2])
+{
+    // B'(t)/3 = A t^2 + B t + C
+    float A = -a + 3 * b - 3 * c + d;
+    float B = 2 * (a - 2 * b + c);
+    float C = b - a;
+    int n = 0;
+    auto push = [&](float r) {
+        if(r > 0.f && r < 1.f)
+            t[n++] = r;
+    };
+
+    if(std::abs(A) < 1e-12f) {
+        if(std::abs(B) > 1e-12f)
+            push(-C / B);
+        return n;
+    }
+
+    float disc = B * B - 4 * A * C;
+    if(disc < 0.f)
+        return 0;
+    float s = std::sqrt(disc);
+    push((-B + s) / (2 * A));
+    push((-B - s) / (2 * A));
+    return n;
+}
+
+float cubicAt(float a, float b, float c, float d, float t)
+{
+    float mt = 1 - t;
+    return mt * mt * mt * a + 3 * mt * mt * t * b + 3 * mt * t * t * c + t * t * t * d;
+}
+
+void tightBoundsFunc(void* closure, plutovg_path_command_t command, const plutovg_point_t* points, int npoints)
+{
+    auto bounds = static_cast<TightBounds*>(closure);
+    if(command == PLUTOVG_PATH_COMMAND_CUBIC_TO) {
+        const auto& p0 = bounds->current;
+        float t[2];
+        int n = cubicExtrema(p0.x, points[0].x, points[1].x, points[2].x, t);
+        for(int i = 0; i < n; i++)
+            bounds->add(cubicAt(p0.x, points[0].x, points[1].x, points[2].x, t[i]), cubicAt(p0.y, points[0].y, points[1].y, points[2].y, t[i]));
+        n = cubicExtrema(p0.y, points[0].y, points[1].y, points[2].y, t);
+        for(int i = 0; i < n; i++)
+            bounds->add(cubicAt(p0.x, points[0].x, points[1].x, points[2].x, t[i]), cubicAt(p0.y, points[0].y, points[1].y, points[2].y, t[i]));
+        bounds->add(points[2].x, points[2].y);
+        bounds->current = points[2];
+        return;
+    }
+
+    for(int i = 0; i < npoints; i++)
+        bounds->add(points[i].x, points[i].y);
+    if(npoints > 0) {
+        bounds->current = points[npoints - 1];
+    }
+}
+
+} // namespace
+
 Rect Path::boundingRect() const
 {
     if(m_data == nullptr)
         return Rect::Empty;
-    plutovg_rect_t extents;
-    plutovg_path_extents(m_data, &extents, false);
-    return extents;
+    TightBounds bounds;
+    plutovg_path_traverse(m_data, tightBoundsFunc, &bounds);
+    if(bounds.empty)
+        return Rect(0, 0, 0, 0);
+    return Rect(bounds.x1, bounds.y1, bounds.x2 - bounds.x1, bounds.y2 - bounds.y1);
 }
 
 bool Path::isEmpty() const
@@ -604,7 +693,7 @@ void Canvas::clipRect(const Rect& rect, FillRule clipRule, const Transform& tran
     plutovg_canvas_clip_rect(m_canvas, rect.x, rect.y, rect.w, rect.h);
 }
 
-void Canvas::drawImage(const Bitmap& image, const Rect& dstRect, const Rect& srcRect, const Transform& transform)
+void Canvas::drawImage(const Bitmap& image, const Rect& dstRect, const Rect& srcRect, const Transform& transform, int quality)
 {
     auto xScale = dstRect.w / srcRect.w;
     auto yScale = dstRect.h / srcRect.h;
@@ -614,7 +703,8 @@ void Canvas::drawImage(const Bitmap& image, const Rect& dstRect, const Rect& src
     plutovg_canvas_translate(m_canvas, dstRect.x, dstRect.y);
     plutovg_canvas_set_fill_rule(m_canvas, PLUTOVG_FILL_RULE_NON_ZERO);
     plutovg_canvas_set_operator(m_canvas, PLUTOVG_OPERATOR_SRC_OVER);
-    plutovg_canvas_set_texture(m_canvas, image.surface(), PLUTOVG_TEXTURE_TYPE_PLAIN, 1.f, &matrix);
+    auto type = quality == 0 ? PLUTOVG_TEXTURE_TYPE_PLAIN_BICUBIC : quality == 2 ? PLUTOVG_TEXTURE_TYPE_PLAIN_BILINEAR : PLUTOVG_TEXTURE_TYPE_PLAIN;
+    plutovg_canvas_set_texture(m_canvas, image.surface(), type, 1.f, &matrix);
     plutovg_canvas_fill_rect(m_canvas, 0, 0, dstRect.w, dstRect.h);
 }
 
@@ -625,6 +715,16 @@ void Canvas::blendCanvas(const Canvas& canvas, BlendMode blendMode, float opacit
     plutovg_canvas_set_operator(m_canvas, static_cast<plutovg_operator_t>(blendMode));
     plutovg_canvas_set_texture(m_canvas, canvas.surface(), PLUTOVG_TEXTURE_TYPE_PLAIN, opacity, &matrix);
     plutovg_canvas_paint(m_canvas);
+}
+
+void Canvas::blendCanvas(const Canvas& canvas, BlendMode blendMode, float opacity, const Transform& transform)
+{
+    plutovg_matrix_t matrix = { 1, 0, 0, 1, static_cast<float>(canvas.x()), static_cast<float>(canvas.y()) };
+    plutovg_canvas_set_matrix(m_canvas, &m_translation);
+    plutovg_canvas_transform(m_canvas, &transform.matrix());
+    plutovg_canvas_set_operator(m_canvas, static_cast<plutovg_operator_t>(blendMode));
+    plutovg_canvas_set_texture(m_canvas, canvas.surface(), PLUTOVG_TEXTURE_TYPE_PLAIN, opacity, &matrix);
+    plutovg_canvas_fill_rect(m_canvas, canvas.x(), canvas.y(), canvas.width(), canvas.height());
 }
 
 void Canvas::save()

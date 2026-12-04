@@ -875,11 +875,17 @@ bool Document::parse(const char* data, size_t length)
             auto id = PropertyID::Unknown;
             if(element != nullptr)
                 id = propertyid(buffer);
+            // napi-zig-image: as usvg, `mix-blend-mode` and `isolation` count
+            // only in CSS and `style`, not as attributes.
+            if(id == PropertyID::Mix_Blend_Mode || id == PropertyID::Isolation)
+                id = PropertyID::Unknown;
             if(id != PropertyID::Unknown) {
                 decodeText(input.substr(0, n), buffer);
                 if(id == PropertyID::Style) {
                     removeStyleComments(buffer);
                     parseInlineStyle(buffer, element);
+                } else if(id == PropertyID::Image_Rendering && (buffer == "smooth" || buffer == "high-quality" || buffer == "crisp-edges" || buffer == "pixelated")) {
+                    // napi-zig-image: as usvg, the CSS values count only in CSS and `style`.
                 } else {
                     if(id == PropertyID::Id)
                         m_rootElement->addElementById(buffer, element);

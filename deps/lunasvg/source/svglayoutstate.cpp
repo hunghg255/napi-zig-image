@@ -405,6 +405,38 @@ static LineJoin parseLineJoin(std::string_view input)
     return parseEnumValue(input, entries, LineJoin::Miter);
 }
 
+// napi-zig-image: `mix-blend-mode` (usvg's names; an invalid value is `normal`).
+static int parseBlendMode(std::string_view input)
+{
+    static const struct { std::string_view name; int op; } entries[] = {
+        {"normal", PLUTOVG_OPERATOR_SRC_OVER},
+        {"multiply", PLUTOVG_OPERATOR_MULTIPLY},
+        {"screen", PLUTOVG_OPERATOR_SCREEN},
+        {"overlay", PLUTOVG_OPERATOR_OVERLAY},
+        {"darken", PLUTOVG_OPERATOR_DARKEN},
+        {"lighten", PLUTOVG_OPERATOR_LIGHTEN},
+        {"color-dodge", PLUTOVG_OPERATOR_COLOR_DODGE},
+        {"color-burn", PLUTOVG_OPERATOR_COLOR_BURN},
+        {"hard-light", PLUTOVG_OPERATOR_HARD_LIGHT},
+        {"soft-light", PLUTOVG_OPERATOR_SOFT_LIGHT},
+        {"difference", PLUTOVG_OPERATOR_DIFFERENCE},
+        {"exclusion", PLUTOVG_OPERATOR_EXCLUSION},
+        {"hue", PLUTOVG_OPERATOR_HUE},
+        {"saturation", PLUTOVG_OPERATOR_SATURATION},
+        {"color", PLUTOVG_OPERATOR_COLOR},
+        {"luminosity", PLUTOVG_OPERATOR_LUMINOSITY},
+        {"plus-lighter", PLUTOVG_OPERATOR_PLUS}
+    };
+
+    for(const auto& entry : entries) {
+        if(input == entry.name) {
+            return entry.op;
+        }
+    }
+
+    return PLUTOVG_OPERATOR_SRC_OVER;
+}
+
 SVGLayoutState::SVGLayoutState(const SVGLayoutState& parent, const SVGElement* element)
     : m_parent(&parent)
     , m_element(element)
@@ -439,11 +471,33 @@ SVGLayoutState::SVGLayoutState(const SVGLayoutState& parent, const SVGElement* e
     , m_marker_mid(parent.marker_mid())
     , m_marker_end(parent.marker_end())
     , m_font_family(parent.font_family())
+    , m_color_interpolation_filters_srgb(parent.color_interpolation_filters_srgb())
+    , m_image_rendering(parent.image_rendering())
 {
     for(const auto& attribute : element->attributes()) {
         std::string_view input(attribute.value());
         stripLeadingAndTrailingSpaces(input);
-        if(input.empty() || input.compare("inherit") == 0)
+        if(input.compare("inherit") == 0) {
+            // napi-zig-image: these are not inherited, but `inherit` takes
+            // the parent's value (usvg's `resolve_inherit`).
+            switch(attribute.id()) {
+            case PropertyID::Flood_Color:
+                m_flood_color = parent.flood_color();
+                break;
+            case PropertyID::Flood_Opacity:
+                m_flood_opacity = parent.flood_opacity();
+                break;
+            case PropertyID::Lighting_Color:
+                m_lighting_color = parent.lighting_color();
+                break;
+            default:
+                break;
+            }
+
+            continue;
+        }
+
+        if(input.empty())
             continue;
         switch(attribute.id()) {
         case PropertyID::Fill:
@@ -565,6 +619,42 @@ SVGLayoutState::SVGLayoutState(const SVGLayoutState& parent, const SVGElement* e
             break;
         case PropertyID::Font_Family:
             m_font_family.assign(input);
+            break;
+        case PropertyID::Color_Interpolation_Filters:
+            // usvg: an invalid value is the default, linearRGB.
+            m_color_interpolation_filters_srgb = input == "sRGB";
+            break;
+        case PropertyID::Flood_Color:
+            // usvg parses `flood-color` as a plain color: `currentColor` is black.
+            m_flood_color = input == "currentColor" ? Color::Black : parseColor(input, this, Color::Black);
+            break;
+        case PropertyID::Flood_Opacity:
+            m_flood_opacity = parseNumberOrPercentage(input, true, 1.f);
+            break;
+        case PropertyID::Lighting_Color:
+            m_lighting_color = parseColor(input, this, Color::White);
+            break;
+        case PropertyID::Filter:
+            m_filter.assign(input);
+            break;
+        case PropertyID::Mix_Blend_Mode:
+            m_mix_blend_mode = parseBlendMode(input);
+            break;
+        case PropertyID::Isolation:
+            m_isolate = input == "isolate";
+            break;
+        case PropertyID::Image_Rendering:
+            // usvg: `auto` and `optimizeQuality` are bicubic, the CSS values
+            // map to the filter quality resvg gives them.
+            if(input == "optimizeSpeed" || input == "crisp-edges" || input == "pixelated")
+                m_image_rendering = 1;
+            else if(input == "smooth")
+                m_image_rendering = 2;
+            else if(input == "auto" || input == "optimizeQuality" || input == "high-quality")
+                m_image_rendering = 0;
+            break;
+        case PropertyID::Transform_Origin:
+            m_transform_origin.assign(input);
             break;
         default:
             break;

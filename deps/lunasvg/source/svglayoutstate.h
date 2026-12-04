@@ -65,6 +65,18 @@ public:
     const std::string& marker_end() const { return m_marker_end; }
     const std::string& font_family() const { return m_font_family; }
 
+    // napi-zig-image: filters and compositing.
+    bool color_interpolation_filters_srgb() const { return m_color_interpolation_filters_srgb; }
+    const Color& flood_color() const { return m_flood_color; }
+    float flood_opacity() const { return m_flood_opacity; }
+    const Color& lighting_color() const { return m_lighting_color; }
+    const std::string& filter() const { return m_filter; }
+    int mix_blend_mode() const { return m_mix_blend_mode; }
+    bool isolate() const { return m_isolate; }
+    // 0 bicubic (optimizeQuality), 1 nearest (optimizeSpeed), 2 bilinear (smooth).
+    int image_rendering() const { return m_image_rendering; }
+    const std::string& transform_origin() const { return m_transform_origin; }
+
     Font font() const;
 
 private:
@@ -122,6 +134,16 @@ private:
     std::string m_marker_mid;
     std::string m_marker_end;
     std::string m_font_family;
+
+    bool m_color_interpolation_filters_srgb = false;
+    Color m_flood_color = Color::Black;
+    float m_flood_opacity = 1.f;
+    Color m_lighting_color = Color::White;
+    std::string m_filter;
+    int m_mix_blend_mode = PLUTOVG_OPERATOR_SRC_OVER;
+    bool m_isolate = false;
+    int m_image_rendering = 0;
+    std::string m_transform_origin;
 };
 
 } // namespace lunasvg

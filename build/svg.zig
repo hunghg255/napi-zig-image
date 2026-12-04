@@ -5,7 +5,9 @@
 
 const std = @import("std");
 
-const common: []const []const u8 = &.{ "-fno-sanitize=undefined", "-Wno-everything" };
+// No fused multiply-add contraction: resvg (Rust) never fuses, and a fused
+// `x * w + bx` can put a filter region edge a pixel off.
+const common: []const []const u8 = &.{ "-fno-sanitize=undefined", "-Wno-everything", "-ffp-contract=off" };
 
 pub fn addLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Step.Compile {
     const lib = b.addLibrary(.{
@@ -50,4 +52,5 @@ const plutovg_files = [_][]const u8{
 const lunasvg_files = [_][]const u8{
     "graphics.cpp",          "lunasvg.cpp",       "svgelement.cpp",     "svggeometryelement.cpp", "svglayoutstate.cpp",
     "svgpaintelement.cpp",   "svgparser.cpp",     "svgproperty.cpp",    "svgrenderstate.cpp",     "svgtextelement.cpp",
+    "svgfilterelement.cpp",  "svgfilterengine.cpp",
 };

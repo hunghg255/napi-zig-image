@@ -5,6 +5,7 @@
 #include "svgproperty.h"
 #include "svglayoutstate.h"
 #include "svgrenderstate.h"
+#include "svgfilterelement.h"
 
 #include <cassert>
 
@@ -21,6 +22,32 @@ ElementID elementid(std::string_view name)
         {"clipPath", ElementID::ClipPath},
         {"defs", ElementID::Defs},
         {"ellipse", ElementID::Ellipse},
+        {"feBlend", ElementID::FeBlend},
+        {"feColorMatrix", ElementID::FeColorMatrix},
+        {"feComponentTransfer", ElementID::FeComponentTransfer},
+        {"feComposite", ElementID::FeComposite},
+        {"feConvolveMatrix", ElementID::FeConvolveMatrix},
+        {"feDiffuseLighting", ElementID::FeDiffuseLighting},
+        {"feDisplacementMap", ElementID::FeDisplacementMap},
+        {"feDistantLight", ElementID::FeDistantLight},
+        {"feDropShadow", ElementID::FeDropShadow},
+        {"feFlood", ElementID::FeFlood},
+        {"feFuncA", ElementID::FeFuncA},
+        {"feFuncB", ElementID::FeFuncB},
+        {"feFuncG", ElementID::FeFuncG},
+        {"feFuncR", ElementID::FeFuncR},
+        {"feGaussianBlur", ElementID::FeGaussianBlur},
+        {"feImage", ElementID::FeImage},
+        {"feMerge", ElementID::FeMerge},
+        {"feMergeNode", ElementID::FeMergeNode},
+        {"feMorphology", ElementID::FeMorphology},
+        {"feOffset", ElementID::FeOffset},
+        {"fePointLight", ElementID::FePointLight},
+        {"feSpecularLighting", ElementID::FeSpecularLighting},
+        {"feSpotLight", ElementID::FeSpotLight},
+        {"feTile", ElementID::FeTile},
+        {"feTurbulence", ElementID::FeTurbulence},
+        {"filter", ElementID::Filter},
         {"g", ElementID::G},
         {"image", ElementID::Image},
         {"line", ElementID::Line},
@@ -116,7 +143,12 @@ std::unique_ptr<SVGElement> SVGElement::create(Document* document, ElementID id)
         return std::make_unique<SVGTextElement>(document);
     case ElementID::Tspan:
         return std::make_unique<SVGTSpanElement>(document);
+    case ElementID::Filter:
+        return std::make_unique<SVGFilterElement>(document);
     default:
+        // napi-zig-image: the filter primitives (and their children).
+        if(id >= ElementID::FeBlend && id <= ElementID::FeTurbulence)
+            return std::make_unique<SVGFilterPrimitiveElement>(document, id);
         assert(false);
     }
 
@@ -305,7 +337,10 @@ Rect SVGElement::strokeBoundingBox() const
     auto strokeBoundingBox = Rect::Invalid;
     for(const auto& child : m_children) {
         if(auto element = toSVGElement(child); element && !element->isHiddenElement()) {
-            strokeBoundingBox.unite(element->localTransform().mapRect(element->strokeBoundingBox()));
+            // napi-zig-image: a filtered child covers its filter region (usvg's layer bounding box).
+            auto filterBoundingBox = element->filterBoundingBox();
+            auto boundingBox = filterBoundingBox.isValid() ? filterBoundingBox : element->strokeBoundingBox();
+            strokeBoundingBox.unite(element->localTransform().mapRect(boundingBox));
         }
     }
 
@@ -319,7 +354,10 @@ Rect SVGElement::paintBoundingBox() const
     if(m_paintBoundingBox.isValid())
         return m_paintBoundingBox;
     m_paintBoundingBox = Rect::Empty;
-    m_paintBoundingBox = strokeBoundingBox();
+    // napi-zig-image: a filtered element covers its filter region.
+    // (Empty, not Invalid, until then: it stops a recursion through markers.)
+    auto filterBoundingBox = this->filterBoundingBox();
+    m_paintBoundingBox = filterBoundingBox.isValid() ? filterBoundingBox : strokeBoundingBox();
     assert(m_paintBoundingBox.isValid());
     if(m_clipper) m_paintBoundingBox.intersect(m_clipper->clipBoundingBox(this));
     if(m_masker) m_paintBoundingBox.intersect(m_masker->maskBoundingBox(this));
@@ -461,6 +499,11 @@ void SVGElement::layoutElement(const SVGLayoutState& state)
     m_overflow = state.overflow();
     m_visibility = state.visibility();
     m_pointer_events = state.pointer_events();
+    m_filter = state.filter();
+    m_blendMode = state.mix_blend_mode();
+    m_isolate = state.isolate();
+    m_imageRendering = state.image_rendering();
+    m_color = state.color();
 }
 
 void SVGElement::layoutChildren(SVGLayoutState& state)
@@ -508,7 +551,8 @@ bool SVGElement::isHiddenElement() const
     case ElementID::Stop:
         return true;
     default:
-        return false;
+        // napi-zig-image: `filter` and its primitives.
+        return m_id >= ElementID::FeBlend && m_id <= ElementID::Filter;
     }
 }
 
@@ -699,6 +743,7 @@ void SVGRootElement::addElementById(const std::string& id, SVGElement* element)
 void SVGRootElement::layout(SVGLayoutState& state)
 {
     SVGSVGElement::layout(state);
+    fixRecursiveFeImages(this);
 
     LengthContext lengthContext(this);
     if(!width().isPercent()) {
@@ -893,11 +938,11 @@ void SVGImageElement::render(SVGRenderState& state) const
     SVGBlendInfo blendInfo(this);
     SVGRenderState newState(this, state, localTransform());
     newState.beginGroup(blendInfo);
-    newState->drawImage(m_image, dstRect, srcRect, newState.currentTransform());
+    newState->drawImage(m_image, dstRect, srcRect, newState.currentTransform(), imageRendering());
     newState.endGroup(blendInfo);
 }
 
-static Bitmap loadImageResource(const std::string& href)
+Bitmap loadImageResource(const std::string& href)
 {
     if(href.compare(0, 5, "data:") == 0) {
         std::string_view input(href);

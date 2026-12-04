@@ -529,8 +529,12 @@ public:
     void clipPath(const Path& path, FillRule clipRule, const Transform& transform);
     void clipRect(const Rect& rect, FillRule clipRule, const Transform& transform);
 
-    void drawImage(const Bitmap& image, const Rect& dstRect, const Rect& srcRect, const Transform& transform);
+    // quality: 0 bicubic, 1 nearest, 2 bilinear (as resvg's image-rendering).
+    void drawImage(const Bitmap& image, const Rect& dstRect, const Rect& srcRect, const Transform& transform, int quality = 1);
     void blendCanvas(const Canvas& canvas, BlendMode blendMode, float opacity);
+    // napi-zig-image: draws a layer whose pixels are in a space that
+    // `transform` maps to this canvas' (resvg's filter layers).
+    void blendCanvas(const Canvas& canvas, BlendMode blendMode, float opacity, const Transform& transform);
 
     void save();
     void restore();
