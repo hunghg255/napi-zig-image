@@ -8,6 +8,12 @@ Features that are not ported yet still exist, but they throw (or reject with)
 `"<feature> is not implemented yet in napi-zig-image"`. They are listed in the
 [TODO](#todo) below.
 
+**Documentation: <https://hunghg255.github.io/napi-zig-image/>** (English and
+Vietnamese), with a [live demo](https://hunghg255.github.io/napi-zig-image/demo)
+that runs the WebAssembly build in your browser: resize, filter and encode an
+image to WebP, AVIF, JPEG or PNG, optimize PNGs, render SVGs. The site's
+sources are in [`website/`](./website).
+
 ```js
 import { Transformer, ResizeFilterType } from 'napi-zig-image'
 
@@ -306,6 +312,15 @@ npm run test:wasm    # the same suites against the WebAssembly build
 npm run test:browser # the WebAssembly build in Chromium (needs playwright)
 npm run test:zig     # Zig unit tests (zig build test)
 npm run bench        # see bench/README.md
+```
+
+The documentation site (VitePress, deployed to GitHub Pages by
+`.github/workflows/pages.yml`):
+
+```sh
+npm run build:wasm                       # the demo uses the WebAssembly build
+cd website && npm ci
+npm run docs:dev                         # or docs:build, then docs:preview
 ```
 
 The C/C++ libraries (libdeflate, mozjpeg, libwebp, libaom, libavif, libjxl, Highway, skcms, lunasvg, plutovg) are vendored in `deps/` with

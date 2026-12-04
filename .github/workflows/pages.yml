@@ -1,0 +1,97 @@
+# The documentation site and live demo (website/), on GitHub Pages:
+# https://hunghg255.github.io/napi-zig-image/
+#
+# Builds the WebAssembly binary as ci.yml does (npm run build:wasm), copies
+# it with its browser loaders, emnapi's modules and the demo's samples into
+# the site (website/scripts/sync-wasm.mjs), builds the VitePress site and
+# deploys it. The repository's Pages source must be "GitHub Actions", and
+# the github-pages environment only deploys from the default branch, main.
+#
+# Pages cannot send the COOP / COEP headers the threaded wasm build needs;
+# the demo installs coi-serviceworker (website/public/) to add them.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    # The site shows the wasm build, so the library's sources rebuild it too.
+    paths:
+      - 'website/**'
+      - 'src/**'
+      - 'deps/**'
+      - 'build.zig'
+      - 'build.zig.zon'
+      - 'browser.mjs'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/with-wasm-zig.mjs'
+      - 'test/fixtures/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deployment at a time; a newer push waits rather than cancelling a
+# deployment in progress.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  ZIG_VERSION: 0.17.1
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      # (Caches Zig's global cache: packages and the compiled C runtime.)
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      # The project's own cache: the compiled C libraries (libaom, libjxl,
+      # ...) are most of a cold build. Keyed on the sources, falling back to
+      # the latest entry, which Zig's cache then reuses per file.
+      - uses: actions/cache@v4
+        with:
+          path: .zig-cache
+          key: zig-wasm-${{ env.ZIG_VERSION }}-${{ hashFiles('build.zig', 'build.zig.zon', 'src/**', 'deps/**') }}
+          restore-keys: |
+            zig-wasm-${{ env.ZIG_VERSION }}-
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            website/package-lock.json
+      - run: npm ci
+      # (The wasm32-wasi-threads target needs a patched copy of Zig's lib
+      # directory: see scripts/with-wasm-zig.mjs.)
+      - run: npm run build:wasm
+      - run: npm ci
+        working-directory: website
+      - uses: actions/configure-pages@v5
+      # sync-wasm.mjs fails without the wasm build (NZI_REQUIRE_WASM).
+      - run: npm run docs:build
+        working-directory: website
+        env:
+          NZI_REQUIRE_WASM: '1'
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: website/.vitepress/dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
