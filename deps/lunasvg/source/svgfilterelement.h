@@ -120,6 +120,8 @@ struct FilterPrimitive {
     // feImage: an element to draw, or an image.
     const SVGElement* imageElement = nullptr;
     Bitmap image;
+    std::shared_ptr<Document> svg;
+    Size svgSize;
     std::string preserveAspectRatio;
     int imageRendering = 0;
 };

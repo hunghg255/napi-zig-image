@@ -1034,6 +1034,11 @@ Image renderImage(const FilterPrimitive& fe, const IntRect& region, const IntRec
             fe.imageElement->render(state);
             feImageStack.pop_back();
         }
+    } else if(fe.svg) {
+        SVGPreserveAspectRatio aspect(PropertyID::PreserveAspectRatio);
+        aspect.parse(fe.preserveAspectRatio);
+        SVGRenderState state(nullptr, nullptr, transform, SVGRenderMode::Painting, canvas);
+        SVGImageElement::drawSvg(*fe.svg, fe.svgSize, Rect(0, 0, fe.rect.w, fe.rect.h), aspect, state);
     } else if(!fe.image.isNull()) {
         Rect dst(0, 0, fe.rect.w, fe.rect.h);
         Rect src(0, 0, fe.image.width(), fe.image.height());
@@ -1177,16 +1182,18 @@ Image applyPrimitive(const FilterPrimitive& fe, const IntRect& region, const Int
         IntRect sub = in.region;
         sub.x -= region.x;
         sub.y -= region.y;
+        // tiny-skia's `clone_rect` takes the part inside the image; the
+        // pattern still starts at the subregion's origin.
         IntRect clipped;
-        if(!fitToRect(sub, { 0, 0, in.pix->w, in.pix->h }, clipped) || clipped != sub) {
+        if(!fitToRect(sub, { 0, 0, in.pix->w, in.pix->h }, clipped)) {
             invalid = true;
             return in;
         }
         auto pix = std::make_shared<Pixmap>(region.w, region.h);
         for(int y = 0; y < region.h; y++) {
-            int ty = ((y - sub.y) % sub.h + sub.h) % sub.h + sub.y;
+            int ty = ((y - sub.y) % clipped.h + clipped.h) % clipped.h + clipped.y;
             for(int x = 0; x < region.w; x++) {
-                int tx = ((x - sub.x) % sub.w + sub.w) % sub.w + sub.x;
+                int tx = ((x - sub.x) % clipped.w + clipped.w) % clipped.w + clipped.x;
                 pix->px[static_cast<size_t>(y) * region.w + x] = in.pix->px[static_cast<size_t>(ty) * in.pix->w + tx];
             }
         }

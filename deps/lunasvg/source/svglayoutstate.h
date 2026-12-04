@@ -15,6 +15,9 @@ public:
 
     const Paint& fill() const { return m_fill; }
     const Paint& stroke() const { return m_stroke; }
+    bool has_context() const { return m_has_context; }
+    const Paint& context_fill() const { return m_context_fill; }
+    const Paint& context_stroke() const { return m_context_stroke; }
 
     const Color& color() const { return m_color; }
     const Color& stop_color() const { return m_stop_color; }
@@ -85,6 +88,11 @@ private:
 
     Paint m_fill{Color::Black};
     Paint m_stroke{Color::Transparent};
+    // napi-zig-image: the paints `context-fill` / `context-stroke` name
+    // (usvg's context element: a `use`, or a marker's path).
+    bool m_has_context = false;
+    Paint m_context_fill;
+    Paint m_context_stroke;
 
     Color m_color = Color::Black;
     Color m_stop_color = Color::Black;

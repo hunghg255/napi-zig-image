@@ -723,7 +723,7 @@ void Canvas::blendCanvas(const Canvas& canvas, BlendMode blendMode, float opacit
     plutovg_canvas_set_matrix(m_canvas, &m_translation);
     plutovg_canvas_transform(m_canvas, &transform.matrix());
     plutovg_canvas_set_operator(m_canvas, static_cast<plutovg_operator_t>(blendMode));
-    plutovg_canvas_set_texture(m_canvas, canvas.surface(), PLUTOVG_TEXTURE_TYPE_PLAIN, opacity, &matrix);
+    plutovg_canvas_set_texture(m_canvas, canvas.surface(), PLUTOVG_TEXTURE_TYPE_PLAIN_BILINEAR, opacity, &matrix);
     plutovg_canvas_fill_rect(m_canvas, canvas.x(), canvas.y(), canvas.width(), canvas.height());
 }
 

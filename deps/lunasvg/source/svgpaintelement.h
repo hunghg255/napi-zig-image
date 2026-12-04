@@ -49,7 +49,7 @@ class SVGGradientAttributes {
 public:
     SVGGradientAttributes() = default;
 
-    const Transform& gradientTransform() const { return m_gradientTransform->gradientTransform().value(); }
+    Transform gradientTransform() const { return m_gradientTransform->withTransformOrigin(m_gradientTransform->gradientTransform().value()); }
     SpreadMethod spreadMethod() const { return m_spreadMethod->spreadMethod().value(); }
     Units gradientUnits() const { return m_gradientUnits->gradientUnits().value(); }
     const SVGGradientElement* gradientContentElement() const { return m_gradientContentElement; }
@@ -228,7 +228,7 @@ public:
     const SVGLength& y() const { return m_y->y(); }
     const SVGLength& width() const { return m_width->width(); }
     const SVGLength& height() const { return m_height->height(); }
-    const Transform& patternTransform() const { return m_patternTransform->patternTransform().value(); }
+    Transform patternTransform() const { return m_patternTransform->withTransformOrigin(m_patternTransform->patternTransform().value()); }
     Units patternUnits() const { return m_patternUnits->patternUnits().value(); }
     Units patternContentUnits() const { return m_patternContentUnits->patternContentUnits().value(); }
     const Rect& viewBox() const { return m_viewBox->viewBox().value(); }

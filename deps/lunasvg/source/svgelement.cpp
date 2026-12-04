@@ -6,6 +6,7 @@
 #include "svglayoutstate.h"
 #include "svgrenderstate.h"
 #include "svgfilterelement.h"
+#include "svgparserutils.h"
 
 #include <cassert>
 
@@ -487,6 +488,100 @@ void SVGElement::build()
     }
 }
 
+// svgtypes' `TransformOrigin`: one to three parts, keywords or lengths.
+void SVGElement::parseTransformOrigin(std::string_view input)
+{
+    m_hasTransformOrigin = false;
+    // The root `svg` uses the CSS initial origin; other elements (0, 0).
+    if(input.empty()) {
+        if(isRootElement()) {
+            m_hasTransformOrigin = true;
+            m_transformOriginX = Length(50.f, LengthUnits::Percent);
+            m_transformOriginY = Length(50.f, LengthUnits::Percent);
+        }
+
+        return;
+    }
+
+    enum Kind { Len, Left, Right, Top, Bottom, Center };
+    struct Part { Kind kind; Length length; };
+    std::vector<Part> parts;
+    while(true) {
+        skipOptionalSpacesOrComma(input);
+        if(input.empty())
+            break;
+        size_t n = 0;
+        while(n < input.size() && !IS_WS(input[n]) && input[n] != ',')
+            n++;
+        auto token = input.substr(0, n);
+        input.remove_prefix(n);
+        Part part = { Len, Length() };
+        if(token == "left") part.kind = Left;
+        else if(token == "right") part.kind = Right;
+        else if(token == "top") part.kind = Top;
+        else if(token == "bottom") part.kind = Bottom;
+        else if(token == "center") part.kind = Center;
+        else if(!part.length.parse(token, LengthNegativeMode::Allow))
+            return;
+        parts.push_back(part);
+    }
+
+    if(parts.empty() || parts.size() > 3)
+        return;
+    if(parts.size() == 3 && (parts[2].kind != Len || parts[2].length.units() == LengthUnits::Percent))
+        return;
+    auto toLength = [](const Part& part) {
+        switch(part.kind) {
+        case Left: case Top: return Length(0.f, LengthUnits::Percent);
+        case Right: case Bottom: return Length(100.f, LengthUnits::Percent);
+        case Center: return Length(50.f, LengthUnits::Percent);
+        default: return part.length;
+        }
+    };
+
+    auto isHorizontal = [](const Part& part) { return part.kind == Len || part.kind == Center || part.kind == Left || part.kind == Right; };
+    auto isVertical = [](const Part& part) { return part.kind == Len || part.kind == Center || part.kind == Top || part.kind == Bottom; };
+    const auto& p1 = parts[0];
+    if(parts.size() == 1) {
+        if(isHorizontal(p1)) {
+            m_transformOriginX = toLength(p1);
+            m_transformOriginY = Length(50.f, LengthUnits::Percent);
+        } else {
+            m_transformOriginX = Length(50.f, LengthUnits::Percent);
+            m_transformOriginY = toLength(p1);
+        }
+    } else {
+        const auto& p2 = parts[1];
+        auto lengthOrCenter = [](const Part& part) { return part.kind == Len || part.kind == Center; };
+        if(lengthOrCenter(p1) && lengthOrCenter(p2)) {
+            m_transformOriginX = toLength(p1);
+            m_transformOriginY = toLength(p2);
+        } else if(isHorizontal(p1) && isVertical(p2)) {
+            m_transformOriginX = toLength(p1);
+            m_transformOriginY = toLength(p2);
+        } else if(isVertical(p1) && isHorizontal(p2)) {
+            m_transformOriginX = toLength(p2);
+            m_transformOriginY = toLength(p1);
+        } else {
+            return;
+        }
+    }
+
+    m_hasTransformOrigin = true;
+}
+
+Transform SVGElement::withTransformOrigin(const Transform& transform) const
+{
+    if(!m_hasTransformOrigin)
+        return transform;
+    LengthContext lengthContext(this);
+    auto dx = lengthContext.valueForLength(m_transformOriginX, LengthDirection::Horizontal);
+    auto dy = lengthContext.valueForLength(m_transformOriginY, LengthDirection::Vertical);
+    if(dx == 0.f && dy == 0.f)
+        return transform;
+    return Transform::translated(dx, dy) * transform * Transform::translated(-dx, -dy);
+}
+
 void SVGElement::layoutElement(const SVGLayoutState& state)
 {
     m_paintBoundingBox = Rect::Invalid;
@@ -503,6 +598,7 @@ void SVGElement::layoutElement(const SVGLayoutState& state)
     m_blendMode = state.mix_blend_mode();
     m_isolate = state.isolate();
     m_imageRendering = state.image_rendering();
+    parseTransformOrigin(state.transform_origin());
     m_color = state.color();
 }
 
@@ -628,6 +724,34 @@ bool SVGPaintServer::applyPaint(SVGRenderState& state) const
 {
     if(!isRenderable())
         return false;
+    if(m_context) {
+        // A marker's context paint: the path's paint, with this opacity.
+        Rect bbox;
+        Transform transform;
+        auto server = state.contextPaint(m_context, bbox, transform);
+        if(server == nullptr || server->m_context)
+            return false;
+        if(server->m_element == nullptr)
+            return SVGPaintServer(nullptr, server->m_color, m_opacity).applyPaint(state);
+        // usvg: the paint server in the path's coordinates and bounding box.
+        state.setPaintServerContext(bbox, transform);
+        auto result = server->m_element->applyPaint(state, m_opacity);
+        state.clearPaintServerContext();
+        return result;
+    }
+
+    if(m_element && m_contextElement) {
+        // A `use`'s paint: in its coordinates, with its bounding box.
+        for(const SVGRenderState* current = &state; current; current = current->parent()) {
+            if(current->element() == m_contextElement) {
+                state.setPaintServerContext(m_contextElement->fillBoundingBox(), current->currentTransform());
+                auto result = m_element->applyPaint(state, m_opacity);
+                state.clearPaintServerContext();
+                return result;
+            }
+        }
+    }
+
     if(m_element) return m_element->applyPaint(state, m_opacity);
     state->setColor(m_color.colorWithAlpha(m_opacity));
     return true;
@@ -644,8 +768,10 @@ SVGPaintServer SVGGraphicsElement::getPaintServer(const Paint& paint, float opac
 {
     if(paint.isNone())
         return SVGPaintServer();
+    if(paint.contextKind())
+        return SVGPaintServer(nullptr, Color::Transparent, opacity, paint.contextKind());
     if(auto element = getPainter(paint.id()))
-        return SVGPaintServer(element, paint.color(), opacity);
+        return SVGPaintServer(element, paint.color(), opacity, 0, paint.contextElement());
     return SVGPaintServer(nullptr, paint.color(), opacity);
 }
 
@@ -689,8 +815,26 @@ Transform SVGSVGElement::localTransform() const
         lengthContext.valueForLength(m_height)
     };
 
-    if(isRootElement())
-        return viewBoxToViewTransform(viewportRect.size());
+    if(isRootElement()) {
+        // napi-zig-image: usvg applies the root's `transform` too, about its
+        // `transform-origin` relative to the viewport (the document size).
+        auto transform = transformValue();
+        const auto& m = transform.matrix();
+        bool identity = m.a == 1 && m.b == 0 && m.c == 0 && m.d == 1 && m.e == 0 && m.f == 0;
+        if(!identity && m_hasTransformOrigin) {
+            auto resolve = [&](const Length& length, LengthDirection direction, float size) {
+                if(length.units() == LengthUnits::Percent)
+                    return length.value() * size / 100.f;
+                return lengthContext.valueForLength(length, direction);
+            };
+
+            auto dx = resolve(m_transformOriginX, LengthDirection::Horizontal, viewportRect.w);
+            auto dy = resolve(m_transformOriginY, LengthDirection::Vertical, viewportRect.h);
+            transform = Transform::translated(dx, dy) * transform * Transform::translated(-dx, -dy);
+        }
+
+        return transform * viewBoxToViewTransform(viewportRect.size());
+    }
     return SVGGraphicsElement::localTransform() * Transform::translated(viewportRect.x, viewportRect.y) * viewBoxToViewTransform(viewportRect.size());
 }
 
@@ -910,12 +1054,35 @@ SVGImageElement::SVGImageElement(Document* document)
 Rect SVGImageElement::fillBoundingBox() const
 {
     LengthContext lengthContext(this);
-    const Rect viewportRect = {
+    Rect viewportRect = {
         lengthContext.valueForLength(m_x),
         lengthContext.valueForLength(m_y),
         lengthContext.valueForLength(m_width),
         lengthContext.valueForLength(m_height)
     };
+
+    // napi-zig-image: as usvg, a missing width or height is the image's
+    // own, or keeps its aspect ratio when the other one is set.
+    Size actual = m_svg ? m_svgSize : Size(m_image.isNull() ? 0.f : m_image.width(), m_image.isNull() ? 0.f : m_image.height());
+    if(!actual.isEmpty()) {
+        auto isSet = [this](PropertyID id) {
+            std::string_view value(getAttribute(id));
+            stripLeadingAndTrailingSpaces(value);
+            return !value.empty() && value != "auto";
+        };
+
+        bool hasWidth = isSet(PropertyID::Width);
+        bool hasHeight = isSet(PropertyID::Height);
+        if(!hasWidth)
+            viewportRect.w = actual.w;
+        if(!hasHeight)
+            viewportRect.h = actual.h;
+        if(hasWidth && !hasHeight) {
+            viewportRect.h = actual.h * (viewportRect.w / actual.w);
+        } else if(!hasWidth && hasHeight) {
+            viewportRect.w = actual.w * (viewportRect.h / actual.h);
+        }
+    }
 
     return viewportRect;
 }
@@ -927,6 +1094,18 @@ Rect SVGImageElement::strokeBoundingBox() const
 
 void SVGImageElement::render(SVGRenderState& state) const
 {
+    if(m_svg && !isDisplayNone() && !isVisibilityHidden()) {
+        Rect rect(fillBoundingBox());
+        if(rect.isEmpty())
+            return;
+        SVGBlendInfo blendInfo(this);
+        SVGRenderState newState(this, state, localTransform());
+        newState.beginGroup(blendInfo);
+        drawSvg(*m_svg, m_svgSize, rect, m_preserveAspectRatio, newState);
+        newState.endGroup(blendInfo);
+        return;
+    }
+
     if(m_image.isNull() || isDisplayNone() || isVisibilityHidden())
         return;
     Rect dstRect(fillBoundingBox());
@@ -942,8 +1121,245 @@ void SVGImageElement::render(SVGRenderState& state) const
     newState.endGroup(blendInfo);
 }
 
+// napi-zig-image: the Zig side (src/svg.zig) normalizes an SVG image's
+// document and resolves its size, as it does for the top-level one.
+extern "C" char* nzi_svg_load_sub(const char* data, size_t length, size_t* outLength, float* width, float* height, int* fromBBox);
+extern "C" void nzi_svg_free_sub(char* data, size_t length);
+extern "C" uint8_t* WebPDecodeRGBA(const uint8_t* data, size_t size, int* width, int* height);
+extern "C" void WebPFree(void* ptr);
+
+// usvg loads an SVG image without its external images (`from_data_nested`).
+static thread_local int subSvgDepth = 0;
+
+static bool decodeBase64(std::string_view input, std::string& output)
+{
+    // The data-url crate's forgiving base64: ASCII whitespace is skipped.
+    uint32_t bits = 0;
+    int count = 0;
+    size_t padding = 0;
+    for(auto cc : input) {
+        int value;
+        if(cc >= 'A' && cc <= 'Z') value = cc - 'A';
+        else if(cc >= 'a' && cc <= 'z') value = cc - 'a' + 26;
+        else if(cc >= '0' && cc <= '9') value = cc - '0' + 52;
+        else if(cc == '+') value = 62;
+        else if(cc == '/') value = 63;
+        else if(cc == '=') { padding++; continue; }
+        else if(cc == ' ' || cc == '\t' || cc == '\n' || cc == '\r' || cc == '\f') continue;
+        else return false;
+        if(padding > 0)
+            return false;
+        bits = (bits << 6) | value;
+        if(++count == 4) {
+            output += static_cast<char>((bits >> 16) & 0xff);
+            output += static_cast<char>((bits >> 8) & 0xff);
+            output += static_cast<char>(bits & 0xff);
+            bits = 0;
+            count = 0;
+        }
+    }
+
+    if(count == 1 || padding > 2)
+        return false;
+    if(count == 2) {
+        output += static_cast<char>((bits >> 4) & 0xff);
+    } else if(count == 3) {
+        output += static_cast<char>((bits >> 10) & 0xff);
+        output += static_cast<char>((bits >> 2) & 0xff);
+    }
+
+    return true;
+}
+
+static int hexValue(char cc)
+{
+    if(cc >= '0' && cc <= '9') return cc - '0';
+    if(cc >= 'a' && cc <= 'f') return cc - 'a' + 10;
+    if(cc >= 'A' && cc <= 'F') return cc - 'A' + 10;
+    return -1;
+}
+
+static bool parseDataUrl(std::string_view href, std::string& mime, std::string& data)
+{
+    href.remove_prefix(5);
+    auto comma = href.find(',');
+    if(comma == std::string_view::npos)
+        return false;
+    auto header = href.substr(0, comma);
+    auto body = href.substr(comma + 1);
+    bool base64 = false;
+    auto semicolon = header.find(';');
+    auto type = header.substr(0, semicolon);
+    stripLeadingAndTrailingSpaces(type);
+    while(semicolon != std::string_view::npos) {
+        header.remove_prefix(semicolon + 1);
+        semicolon = header.find(';');
+        auto param = header.substr(0, semicolon);
+        stripLeadingAndTrailingSpaces(param);
+        if(param.size() == 6 && (param[0] | 0x20) == 'b' && (param[1] | 0x20) == 'a' && (param[2] | 0x20) == 's' && (param[3] | 0x20) == 'e' && param.substr(4) == "64") {
+            base64 = true;
+        }
+    }
+
+    mime.clear();
+    for(auto cc : type)
+        mime += static_cast<char>(cc >= 'A' && cc <= 'Z' ? cc + 32 : cc);
+    if(mime.empty() || mime.find('/') == std::string::npos)
+        mime = "text/plain";
+
+    // Percent-decoding first, as the data-url crate.
+    std::string decoded;
+    for(size_t i = 0; i < body.size(); i++) {
+        if(body[i] == '%' && i + 2 < body.size() + 0 && hexValue(body[i + 1]) >= 0 && hexValue(body[i + 2]) >= 0) {
+            decoded += static_cast<char>(hexValue(body[i + 1]) * 16 + hexValue(body[i + 2]));
+            i += 2;
+        } else {
+            decoded += body[i];
+        }
+    }
+
+    if(!base64) {
+        data = std::move(decoded);
+        return true;
+    }
+
+    data.clear();
+    return decodeBase64(decoded, data);
+}
+
+static Bitmap decodeWebP(const std::string& data)
+{
+    int width = 0, height = 0;
+    auto rgba = WebPDecodeRGBA(reinterpret_cast<const uint8_t*>(data.data()), data.size(), &width, &height);
+    if(rgba == nullptr)
+        return Bitmap();
+    Bitmap bitmap(width, height);
+    if(!bitmap.isNull()) {
+        auto output = bitmap.data();
+        auto stride = bitmap.stride();
+        for(int y = 0; y < height; y++) {
+            auto row = reinterpret_cast<uint32_t*>(output + y * stride);
+            for(int x = 0; x < width; x++) {
+                const uint8_t* p = rgba + (static_cast<size_t>(y) * width + x) * 4;
+                // resvg's `rgba_to_pixmap`.
+                double a = p[3] / 255.0;
+                uint32_t r = static_cast<uint32_t>(p[0] * a + 0.5);
+                uint32_t g = static_cast<uint32_t>(p[1] * a + 0.5);
+                uint32_t b = static_cast<uint32_t>(p[2] * a + 0.5);
+                row[x] = (static_cast<uint32_t>(p[3]) << 24) | (r << 16) | (g << 8) | b;
+            }
+        }
+    }
+
+    WebPFree(rgba);
+    return bitmap;
+}
+
+static std::shared_ptr<Document> loadSubSvg(const std::string& data, Size& size)
+{
+    size_t length = 0;
+    float width = 0, height = 0;
+    int fromBBox = 0;
+    auto text = nzi_svg_load_sub(data.data(), data.size(), &length, &width, &height, &fromBBox);
+    if(text == nullptr)
+        return nullptr;
+    subSvgDepth++;
+    std::shared_ptr<Document> document = Document::loadFromData(text, length);
+    subSvgDepth--;
+    nzi_svg_free_sub(text, length);
+    if(document == nullptr)
+        return nullptr;
+    if(fromBBox) {
+        // usvg's `calculate_svg_bbox`, as the top level (src/svg.zig).
+        auto box = document->fillBoundingBox();
+        auto right = box.x + box.w;
+        auto bottom = box.y + box.h;
+        if(right > 0 && bottom > 0 && std::isfinite(right) && std::isfinite(bottom)) {
+            width = right;
+            height = bottom;
+        }
+    }
+
+    if(!(width > 0.f) || !(height > 0.f))
+        return nullptr;
+    size = Size(width, height);
+    return document;
+}
+
+ImageResource loadImageResourceEx(const std::string& href)
+{
+    ImageResource resource;
+    if(href.compare(0, 5, "data:") != 0) {
+#ifndef LUNASVG_DISABLE_EXTERNAL_RESOURCES
+        if(subSvgDepth == 0)
+            resource.bitmap = plutovg_surface_load_from_image_file(href.data());
+#endif
+        return resource;
+    }
+
+    std::string mime, data;
+    if(!parseDataUrl(href, mime, data) || data.empty())
+        return resource;
+    enum { Raster, WebP, Svg, None } kind = None;
+    if(mime == "image/jpg" || mime == "image/jpeg" || mime == "image/png" || mime == "image/gif") {
+        kind = Raster;
+    } else if(mime == "image/webp") {
+        kind = WebP;
+    } else if(mime == "image/svg+xml") {
+        kind = Svg;
+    } else if(mime == "text/plain") {
+        // usvg's `get_image_data_format` (imagesize's sniffing).
+        auto starts = [&](std::string_view magic) { return data.compare(0, magic.size(), magic) == 0; };
+        if(starts("\x89PNG") || starts("\xFF\xD8\xFF") || starts("GIF8")) {
+            kind = Raster;
+        } else if(data.size() >= 12 && starts("RIFF") && data.compare(8, 4, "WEBP") == 0) {
+            kind = WebP;
+        } else {
+            kind = Svg;
+        }
+    }
+
+    switch(kind) {
+    case Raster:
+        resource.bitmap = plutovg_surface_load_from_image_data(data.data(), static_cast<int>(data.size()));
+        break;
+    case WebP:
+        resource.bitmap = decodeWebP(data);
+        break;
+    case Svg:
+        resource.svg = loadSubSvg(data, resource.svgSize);
+        break;
+    case None:
+        break;
+    }
+
+    return resource;
+}
+
+void SVGImageElement::drawSvg(const Document& document, const Size& size, const Rect& rect, const SVGPreserveAspectRatio& aspect, SVGRenderState& state)
+{
+    if(size.isEmpty() || rect.isEmpty())
+        return;
+    // usvg's `convert_inner`: the document's size fit into `rect`, clipped
+    // to it with `slice`; resvg renders the tree without another clip.
+    auto transform = Transform::translated(rect.x, rect.y) * aspect.getTransform(Rect(0, 0, size.w, size.h), Size(rect.w, rect.h));
+    bool slice = aspect.alignType() != SVGPreserveAspectRatio::AlignType::None && aspect.meetOrSlice() == SVGPreserveAspectRatio::MeetOrSlice::Slice;
+    if(slice) {
+        state->save();
+        state->clipRect(rect, FillRule::NonZero, state.currentTransform());
+    }
+
+    SVGRenderState subState(nullptr, &state, state.currentTransform() * transform, state.mode(), state.canvas());
+    document.rootElement(true)->render(subState);
+    if(slice) {
+        state->restore();
+    }
+}
+
 Bitmap loadImageResource(const std::string& href)
 {
+    if(subSvgDepth > 0 && href.compare(0, 5, "data:") != 0)
+        return Bitmap();
     if(href.compare(0, 5, "data:") == 0) {
         std::string_view input(href);
         auto index = input.find(',', 5);
@@ -963,7 +1379,10 @@ Bitmap loadImageResource(const std::string& href)
 void SVGImageElement::parseAttribute(PropertyID id, const std::string& value)
 {
     if(id == PropertyID::Href) {
-        m_image = loadImageResource(value);
+        auto resource = loadImageResourceEx(value);
+        m_image = std::move(resource.bitmap);
+        m_svg = std::move(resource.svg);
+        m_svgSize = resource.svgSize;
     } else {
         SVGGraphicsElement::parseAttribute(id, value);
     }

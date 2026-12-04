@@ -155,6 +155,7 @@ void SVGGeometryElement::render(SVGRenderState& state) const
             newState->strokePath(m_path, m_strokeData, newState.currentTransform());
         }
 
+        newState.setContextPaints(&m_fill, &m_stroke);
         for(const auto& markerPosition : m_markerPositions) {
             markerPosition.renderMarker(newState, m_strokeData.lineWidth());
         }
@@ -246,9 +247,25 @@ SVGEllipseElement::SVGEllipseElement(Document* document)
 
 Rect SVGEllipseElement::updateShape(Path& path)
 {
+    // napi-zig-image: usvg's `resolve_rx_ry`: a percentage of the
+    // viewport's width (rx) or height (ry); a missing or negative radius is
+    // the other one.
     LengthContext lengthContext(this);
-    auto rx = lengthContext.valueForLength(m_rx);
-    auto ry = lengthContext.valueForLength(m_ry);
+    auto radius = [&](PropertyID id, LengthDirection direction, float& value) {
+        Length length;
+        if(!hasAttribute(id) || !length.parse(getAttribute(id), LengthNegativeMode::Allow) || length.value() < 0.f)
+            return false;
+        value = lengthContext.valueForLength(length, direction);
+        return true;
+    };
+
+    float rx = 0.f, ry = 0.f;
+    bool hasRx = radius(PropertyID::Rx, LengthDirection::Horizontal, rx);
+    bool hasRy = radius(PropertyID::Ry, LengthDirection::Vertical, ry);
+    if(hasRx && !hasRy)
+        ry = rx;
+    else if(!hasRx && hasRy)
+        rx = ry;
     if(rx <= 0.f || ry <= 0.f) {
         return Rect::Empty;
     }

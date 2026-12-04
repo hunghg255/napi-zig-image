@@ -235,12 +235,21 @@ public:
     int blendMode() const { return m_blendMode; }
     bool isolate() const { return m_isolate; }
     int imageRendering() const { return m_imageRendering; }
+    // napi-zig-image: `transform` about the `transform-origin` (usvg's
+    // `resolve_transform`).
+    Transform withTransformOrigin(const Transform& transform) const;
+    void parseTransformOrigin(std::string_view input);
     const Color& color() const { return m_color; }
     // The union of the regions of this element's filters in its user space,
     // or Rect::Invalid.
     Rect filterBoundingBox() const;
 
     bool isElement() const final { return true; }
+
+protected:
+    bool m_hasTransformOrigin = false;
+    Length m_transformOriginX;
+    Length m_transformOriginY;
 
 private:
     std::string m_filter;
@@ -329,15 +338,16 @@ private:
 class SVGPaintServer {
 public:
     SVGPaintServer() = default;
-    SVGPaintServer(const SVGPaintElement* element, const Color& color, float opacity)
-        : m_element(element), m_color(color), m_opacity(opacity)
+    SVGPaintServer(const SVGPaintElement* element, const Color& color, float opacity, uint8_t context = 0, const SVGElement* contextElement = nullptr)
+        : m_element(element), m_color(color), m_opacity(opacity), m_context(context), m_contextElement(contextElement)
     {}
 
-    bool isRenderable() const { return m_opacity > 0.f && (m_element || m_color.alpha() > 0); }
+    bool isRenderable() const { return m_opacity > 0.f && (m_element || m_color.alpha() > 0 || m_context); }
 
     const SVGPaintElement* element() const { return m_element; }
     const Color& color() const { return  m_color; }
     float opacity() const { return m_opacity; }
+    uint8_t contextKind() const { return m_context; }
 
     bool applyPaint(SVGRenderState& state) const;
 
@@ -345,6 +355,8 @@ private:
     const SVGPaintElement* m_element = nullptr;
     Color m_color = Color::Transparent;
     float m_opacity = 0.f;
+    uint8_t m_context = 0;
+    const SVGElement* m_contextElement = nullptr;
 };
 
 class SVGGraphicsElement : public SVGElement {
@@ -354,7 +366,8 @@ public:
     bool isGraphicsElement() const final { return true; }
 
     const SVGTransform& transform() const { return m_transform; }
-    Transform localTransform() const override { return m_transform.value(); }
+    Transform localTransform() const override { return withTransformOrigin(m_transform.value()); }
+    const Transform& transformValue() const { return m_transform.value(); }
 
     SVGPaintServer getPaintServer(const Paint& paint, float opacity) const;
     StrokeData getStrokeData(const SVGLayoutState& state) const;
@@ -443,6 +456,9 @@ public:
     void render(SVGRenderState& state) const final;
     void parseAttribute(PropertyID id, const std::string& value) final;
 
+    // Draws an SVG image's document into `rect` (as usvg's `convert_inner`).
+    static void drawSvg(const Document& document, const Size& size, const Rect& rect, const SVGPreserveAspectRatio& aspect, SVGRenderState& state);
+
 private:
     SVGLength m_x;
     SVGLength m_y;
@@ -450,7 +466,21 @@ private:
     SVGLength m_height;
     SVGPreserveAspectRatio m_preserveAspectRatio;
     Bitmap m_image;
+    // napi-zig-image: an SVG image (usvg's `load_sub_svg`) and its size.
+    std::shared_ptr<Document> m_svg;
+    Size m_svgSize;
 };
+
+// napi-zig-image: an `href`'s image, as usvg's default resolver loads it:
+// PNG, JPEG, GIF and WebP pixels, or an SVG document.
+struct ImageResource {
+    Bitmap bitmap;
+    std::shared_ptr<Document> svg;
+    Size svgSize;
+};
+
+ImageResource loadImageResourceEx(const std::string& href);
+
 
 class SVGSymbolElement final : public SVGGraphicsElement, public SVGFitToViewBox {
 public:

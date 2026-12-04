@@ -63,6 +63,31 @@ public:
 
     bool hasCycleReference(const SVGElement* element) const;
 
+    // napi-zig-image: the paints of the path whose markers are drawn.
+    void setContextPaints(const SVGPaintServer* fill, const SVGPaintServer* stroke)
+    {
+        m_contextFill = fill;
+        m_contextStroke = stroke;
+        m_contextBoundingBox = m_element->fillBoundingBox();
+        m_contextTransform = m_currentTransform;
+    }
+
+    const SVGPaintServer* contextPaint(uint8_t kind, Rect& bbox, Transform& transform) const;
+
+    // The coordinates and bounding box a paint server is applied in: the
+    // element's, or a context element's.
+    void setPaintServerContext(const Rect& bbox, const Transform& transform)
+    {
+        m_hasPaintServerContext = true;
+        m_paintServerBoundingBox = bbox;
+        m_paintServerTransform = transform;
+    }
+
+    void clearPaintServerContext() { m_hasPaintServerContext = false; }
+    Rect paintServerBoundingBox() const { return m_hasPaintServerContext ? m_paintServerBoundingBox : fillBoundingBox(); }
+    const Transform& paintServerTransform() const { return m_hasPaintServerContext ? m_paintServerTransform : m_currentTransform; }
+    Transform paintServerAdjustment() const { return m_hasPaintServerContext ? m_currentTransform.inverse() * m_paintServerTransform : Transform::Identity; }
+
     void beginGroup(const SVGBlendInfo& blendInfo);
     void endGroup(const SVGBlendInfo& blendInfo);
 
@@ -77,6 +102,13 @@ private:
     std::vector<Filter> m_filters;
     Transform m_layerTransform;
     bool m_skip = false;
+    const SVGPaintServer* m_contextFill = nullptr;
+    const SVGPaintServer* m_contextStroke = nullptr;
+    Rect m_contextBoundingBox;
+    Transform m_contextTransform;
+    bool m_hasPaintServerContext = false;
+    Rect m_paintServerBoundingBox;
+    Transform m_paintServerTransform;
     const SVGRenderMode m_mode;
     std::shared_ptr<Canvas> m_canvas;
 };

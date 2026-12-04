@@ -193,11 +193,22 @@ public:
 
     const Color& color() const { return m_color; }
     const std::string& id() const { return m_id; }
-    bool isNone() const { return m_id.empty() && !m_color.isVisible(); }
+    bool isNone() const { return m_id.empty() && !m_color.isVisible() && m_context == 0; }
+
+    // napi-zig-image: a marker's `context-fill` (1) or `context-stroke` (2),
+    // resolved when the marker is drawn.
+    static Paint context(uint8_t kind) { Paint paint; paint.m_context = kind; return paint; }
+    uint8_t contextKind() const { return m_context; }
+    // A `use`'s paint, taken by `context-fill` / `context-stroke` below it:
+    // its paint servers use the `use`'s coordinates and bounding box.
+    Paint withContextElement(const SVGElement* element) const { Paint paint(*this); paint.m_contextElement = element; return paint; }
+    const SVGElement* contextElement() const { return m_contextElement; }
 
 private:
     std::string m_id;
     Color m_color = Color::Transparent;
+    uint8_t m_context = 0;
+    const SVGElement* m_contextElement = nullptr;
 };
 
 enum class Display : uint8_t {

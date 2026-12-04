@@ -280,3 +280,44 @@ test "rasterSize" {
     try std.testing.expectEqual(Raster{ .width = 1024, .height = 1024, .scale = 1024 }, try rasterSize(1, 1, &f));
     try std.testing.expectError(error.Failed, rasterSize(1e-39, 1e-39, &f));
 }
+
+// --- SVG images (lunasvg calls these) ------------------------------------------------
+
+/// An `<image>` with SVG data (usvg's `load_sub_svg`): the normalized
+/// document for lunasvg (freed with `nzi_svg_free_sub`) and its size. With
+/// `from_bbox`, the size is the content's bounding box, which lunasvg
+/// computes. Null when usvg would not load it.
+fn loadSub(data: [*]const u8, len: usize, out_len: *usize, width: *f32, height: *f32, from_bbox: *c_int) callconv(.c) ?[*]u8 {
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    var text = data[0..len];
+    if (std.mem.startsWith(u8, text, &.{ 0x1f, 0x8b })) text = gunzip(arena, text) orelse return null;
+    if (!std.unicode.utf8ValidateSlice(text)) return null;
+    var xml_err: xml.Error = undefined;
+    const doc = xml.parse(arena, text, &xml_err) catch return null;
+    if (usvg.check(&doc) != .ok) return null;
+    const root = usvg.rootSvg(&doc);
+    const size = usvg.resolveSize(&doc, root) orelse return null;
+
+    var out: std.Io.Writer.Allocating = .init(arena);
+    usvg.serialize(&doc, root, .{ .size = if (size.from_bbox) null else size }, &out.writer) catch return null;
+    const written = out.written();
+    const copy = gpa.alloc(u8, written.len) catch return null;
+    @memcpy(copy, written);
+    out_len.* = copy.len;
+    width.* = size.width;
+    height.* = size.height;
+    from_bbox.* = @intFromBool(size.from_bbox);
+    return copy.ptr;
+}
+
+fn freeSub(data: [*]u8, len: usize) callconv(.c) void {
+    gpa.free(data[0..len]);
+}
+
+comptime {
+    @export(&loadSub, .{ .name = "nzi_svg_load_sub", .visibility = .hidden });
+    @export(&freeSub, .{ .name = "nzi_svg_free_sub", .visibility = .hidden });
+}

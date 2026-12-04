@@ -523,10 +523,15 @@ static void convertImage(const SVGElement* fe, FilterPrimitive& p)
     }
 
     const auto& href = fe->getAttribute(PropertyID::Href);
-    if(!href.empty())
-        p.image = loadImageResource(href);
+    if(!href.empty()) {
+        auto resource = loadImageResourceEx(href);
+        p.image = std::move(resource.bitmap);
+        p.svg = std::move(resource.svg);
+        p.svgSize = resource.svgSize;
+    }
+
     p.imageRendering = fe->imageRendering();
-    if(p.image.isNull()) {
+    if(p.image.isNull() && p.svg == nullptr) {
         makeDummy(p);
         return;
     }

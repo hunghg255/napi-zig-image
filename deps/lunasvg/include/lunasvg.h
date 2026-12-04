@@ -789,6 +789,7 @@ private:
     std::unique_ptr<SVGRootElement> m_rootElement;
     friend class SVGURIReference;
     friend class SVGNode;
+    friend class SVGImageElement;
 };
 
 } // namespace lunasvg

@@ -73,6 +73,23 @@ bool SVGRenderState::beginFilterGroup()
     return true;
 }
 
+const SVGPaintServer* SVGRenderState::contextPaint(uint8_t kind, Rect& bbox, Transform& transform) const
+{
+    for(auto current = this; current; current = current->m_parent) {
+        if(current->m_contextFill || current->m_contextStroke) {
+            auto server = kind == 1 ? current->m_contextFill : current->m_contextStroke;
+            // A path in a marker painted with the marker's own context.
+            if(server && server->contextKind() && current->m_parent)
+                return current->m_parent->contextPaint(server->contextKind(), bbox, transform);
+            bbox = current->m_contextBoundingBox;
+            transform = current->m_contextTransform;
+            return server;
+        }
+    }
+
+    return nullptr;
+}
+
 bool SVGRenderState::hasCycleReference(const SVGElement* element) const
 {
     auto current = this;

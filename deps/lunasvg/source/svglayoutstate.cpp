@@ -86,6 +86,11 @@ static std::string parseUrl(std::string_view input)
 
 static Paint parsePaint(std::string_view input, const SVGLayoutState* state, const Color& defaultValue)
 {
+    // napi-zig-image: SVG 2 context paints; nothing without a context element.
+    if(input == "context-fill")
+        return state->has_context() ? state->context_fill() : Paint();
+    if(input == "context-stroke")
+        return state->has_context() ? state->context_stroke() : Paint();
     std::string id;
     if(!parseUrlValue(input, id))
         return Paint(parseColorOrNone(input, state, defaultValue));
@@ -442,6 +447,9 @@ SVGLayoutState::SVGLayoutState(const SVGLayoutState& parent, const SVGElement* e
     , m_element(element)
     , m_fill(parent.fill())
     , m_stroke(parent.stroke())
+    , m_has_context(parent.has_context())
+    , m_context_fill(parent.context_fill())
+    , m_context_stroke(parent.context_stroke())
     , m_color(parent.color())
     , m_fill_opacity(parent.fill_opacity())
     , m_stroke_opacity(parent.stroke_opacity())
@@ -659,6 +667,16 @@ SVGLayoutState::SVGLayoutState(const SVGLayoutState& parent, const SVGElement* e
         default:
             break;
         }
+    }
+
+    if(element->id() == ElementID::Use) {
+        m_has_context = true;
+        m_context_fill = m_fill.withContextElement(element);
+        m_context_stroke = m_stroke.withContextElement(element);
+    } else if(element->id() == ElementID::Marker) {
+        m_has_context = true;
+        m_context_fill = Paint::context(1);
+        m_context_stroke = Paint::context(2);
     }
 }
 

@@ -152,11 +152,11 @@ bool SVGLinearGradientElement::applyPaint(SVGRenderState& state, float opacity) 
     auto gradientUnits = attributes.gradientUnits();
     auto gradientTransform = attributes.gradientTransform();
     if(gradientUnits == Units::ObjectBoundingBox) {
-        auto bbox = state.fillBoundingBox();
+        auto bbox = state.paintServerBoundingBox();
         gradientTransform.postMultiply(Transform(bbox.w, 0, 0, bbox.h, bbox.x, bbox.y));
     }
 
-    state->setLinearGradient(x1, y1, x2, y2, spreadMethod, gradientStops, gradientTransform);
+    state->setLinearGradient(x1, y1, x2, y2, spreadMethod, gradientStops, state.paintServerAdjustment() * gradientTransform);
     return true;
 }
 
@@ -199,11 +199,11 @@ bool SVGRadialGradientElement::applyPaint(SVGRenderState& state, float opacity) 
     auto gradientUnits = attributes.gradientUnits();
     auto gradientTransform = attributes.gradientTransform();
     if(gradientUnits == Units::ObjectBoundingBox) {
-        auto bbox = state.fillBoundingBox();
+        auto bbox = state.paintServerBoundingBox();
         gradientTransform.postMultiply(Transform(bbox.w, 0, 0, bbox.h, bbox.x, bbox.y));
     }
 
-    state->setRadialGradient(cx, cy, r, fx, fy, spreadMethod, gradientStops, gradientTransform);
+    state->setRadialGradient(cx, cy, r, fx, fy, spreadMethod, gradientStops, state.paintServerAdjustment() * gradientTransform);
     return true;
 }
 
@@ -281,14 +281,14 @@ bool SVGPatternElement::applyPaint(SVGRenderState& state, float opacity) const
     };
 
     if(attributes.patternUnits() == Units::ObjectBoundingBox) {
-        auto bbox = state.fillBoundingBox();
+        auto bbox = state.paintServerBoundingBox();
         patternRect.x = patternRect.x * bbox.w + bbox.x;
         patternRect.y = patternRect.y * bbox.h + bbox.y;
         patternRect.w = patternRect.w * bbox.w;
         patternRect.h = patternRect.h * bbox.h;
     }
 
-    auto currentTransform = attributes.patternTransform() * state.currentTransform();
+    auto currentTransform = attributes.patternTransform() * state.paintServerTransform();
     auto xScale = currentTransform.xScale();
     auto yScale = currentTransform.yScale();
 
@@ -300,7 +300,7 @@ bool SVGPatternElement::applyPaint(SVGRenderState& state, float opacity) const
         const auto& preserveAspectRatio = attributes.preserveAspectRatio();
         patternImageTransform.multiply(preserveAspectRatio.getTransform(viewBoxRect, patternRect.size()));
     } else if(attributes.patternContentUnits() == Units::ObjectBoundingBox) {
-        auto bbox = state.fillBoundingBox();
+        auto bbox = state.paintServerBoundingBox();
         patternImageTransform.scale(bbox.w, bbox.h);
     }
 
@@ -310,7 +310,7 @@ bool SVGPatternElement::applyPaint(SVGRenderState& state, float opacity) const
     auto patternTransform = attributes.patternTransform();
     patternTransform.translate(patternRect.x, patternRect.y);
     patternTransform.scale(patternRect.w / patternImage->width(), patternRect.h / patternImage->height());
-    state->setTexture(*patternImage, TextureType::Tiled, opacity, patternTransform);
+    state->setTexture(*patternImage, TextureType::Tiled, opacity, state.paintServerAdjustment() * patternTransform);
     return true;
 }
 
