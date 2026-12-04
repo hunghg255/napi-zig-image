@@ -219,6 +219,46 @@ const shapes = {
     <a href="https://example.com"><circle cx="25" cy="25" r="20" fill="blue"/></a>
     <rect x="60" width="40" height="50" fill="red" systemLanguage="xx"/>
   </svg>`,
+  'filters: blur, offset, flood, merge and composite': `<svg ${NS} width="200" height="120">
+    <filter id="shadow"><feGaussianBlur in="SourceAlpha" stdDeviation="3"/><feOffset dx="4" dy="4" result="b"/>
+      <feFlood flood-color="navy" flood-opacity="0.6"/><feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+    <filter id="blur" x="-20%" y="-20%" width="140%" height="140%"><feGaussianBlur stdDeviation="1.5 4"/></filter>
+    <rect x="10" y="10" width="70" height="50" rx="8" fill="tomato" filter="url(#shadow)"/>
+    <circle cx="140" cy="50" r="30" fill="seagreen" filter="url(#blur)"/>
+    <path d="M20 100 h160" stroke="black" stroke-width="4" filter="drop-shadow(2px 3px 1px rgba(0,0,0,.5))"/>
+  </svg>`,
+  'filters: color matrix, transfer, morphology, convolve': `<svg ${NS} width="200" height="100">
+    <linearGradient id="g"><stop offset="0" stop-color="gold"/><stop offset="1" stop-color="purple"/></linearGradient>
+    <filter id="a"><feColorMatrix type="hueRotate" values="90"/><feComponentTransfer><feFuncR type="gamma" exponent="2"/><feFuncB type="table" tableValues="1 0"/></feComponentTransfer></filter>
+    <filter id="b"><feMorphology operator="dilate" radius="2"/><feConvolveMatrix order="3" kernelMatrix="1 0 0 0 1 0 0 0 -1"/></filter>
+    <rect x="5" y="5" width="90" height="90" fill="url(#g)" filter="url(#a)"/>
+    <g filter="url(#b) saturate(30%)"><circle cx="150" cy="50" r="25" fill="none" stroke="crimson" stroke-width="4"/></g>
+  </svg>`,
+  'filters: lighting, turbulence, displacement and tile': `<svg ${NS} width="200" height="100">
+    <filter id="l"><feGaussianBlur in="SourceAlpha" stdDeviation="2"/><feSpecularLighting surfaceScale="4" specularExponent="12" lighting-color="#eee"><fePointLight x="30" y="10" z="40"/></feSpecularLighting><feComposite in2="SourceAlpha" operator="in"/></filter>
+    <filter id="t" x="0" y="0" width="1" height="1"><feTurbulence baseFrequency="0.05" numOctaves="2" seed="3"/><feDisplacementMap in="SourceGraphic" scale="8" xChannelSelector="R" yChannelSelector="G"/></filter>
+    <filter id="i" x="0" y="0" width="1" height="1"><feFlood flood-color="orange" x="0" y="0" width="10" height="10"/><feTile/></filter>
+    <circle cx="35" cy="50" r="30" fill="steelblue" filter="url(#l)"/>
+    <rect x="75" y="20" width="60" height="60" fill="olive" filter="url(#t)"/>
+    <rect x="150" y="20" width="45" height="60" filter="url(#i)"/>
+  </svg>`,
+  'mix-blend-mode and isolation': `<svg ${NS} width="200" height="100">
+    <rect width="200" height="100" fill="#3a7"/>
+    <g style="isolation:isolate">
+      <circle cx="40" cy="50" r="30" fill="red" style="mix-blend-mode:multiply"/>
+      <circle cx="70" cy="50" r="30" fill="blue" style="mix-blend-mode:screen"/>
+    </g>
+    <circle cx="120" cy="50" r="30" fill="yellow" style="mix-blend-mode:difference"/>
+    <circle cx="165" cy="50" r="30" fill="#f0a" style="mix-blend-mode:luminosity"/>
+  </svg>`,
+  'transform-origin, context paints and image data': `<svg ${NS} width="200" height="100">
+    <rect x="20" y="20" width="40" height="40" fill="teal" transform="rotate(30)" transform-origin="40 40"/>
+    <defs><path id="p" d="M0 0 L20 10 L0 20z" fill="context-stroke" stroke="context-fill" stroke-width="2"/></defs>
+    <use href="#p" x="80" y="10" fill="gold" stroke="navy"/>
+    <ellipse cx="50%" cy="80%" rx="10%" ry="10%" fill="purple"/>
+    <image x="140" y="20" width="50" height="50" href="data:image/svg+xml;base64,${Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" fill="crimson"/></svg>`).toString('base64')}"/>
+  </svg>`,
 }
 
 for (const [name, svg] of Object.entries(shapes)) {

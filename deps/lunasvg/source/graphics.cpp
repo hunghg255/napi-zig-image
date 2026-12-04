@@ -336,9 +336,15 @@ int cubicExtrema(float a, float b, float c, float d, float t[2])
     float disc = B * B - 4 * A * C;
     if(disc < 0.f)
         return 0;
-    float s = std::sqrt(disc);
-    push((-B + s) / (2 * A));
-    push((-B - s) / (2 * A));
+    // The numerically stable form (A can be tiny next to B).
+    float q = -0.5f * (B + std::copysign(std::sqrt(disc), B));
+    if(q != 0.f) {
+        push(q / A);
+        push(C / q);
+    } else {
+        push(-B / (2 * A));
+    }
+
     return n;
 }
 

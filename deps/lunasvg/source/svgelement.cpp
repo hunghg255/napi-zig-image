@@ -1520,7 +1520,8 @@ void SVGClipPathElement::applyClipMask(SVGRenderState& state) const
 {
     if(state.hasCycleReference(this))
         return;
-    auto maskImage = Canvas::create(state.currentTransform().mapRect(state.paintBoundingBox()).intersected(state.canvas()->extents()));
+    // napi-zig-image: the whole layer (see SVGMaskElement::applyMask).
+    auto maskImage = Canvas::create(state.canvas()->extents());
     auto currentTransform = state.currentTransform() * localTransform();
     if(m_clipPathUnits.value() == Units::ObjectBoundingBox) {
         auto bbox = state.fillBoundingBox();
@@ -1661,7 +1662,9 @@ void SVGMaskElement::applyMask(SVGRenderState& state) const
 {
     if(state.hasCycleReference(this))
         return;
-    auto maskImage = Canvas::create(state.currentTransform().mapRect(state.paintBoundingBox()).intersected(state.canvas()->extents()));
+    // napi-zig-image: the whole layer, which a filter region can make larger
+    // than the paint bounding box (the mask clears what it does not cover).
+    auto maskImage = Canvas::create(state.canvas()->extents());
     maskImage->clipRect(maskRect(state.element()), FillRule::NonZero, state.currentTransform());
 
     auto currentTransform = state.currentTransform();
