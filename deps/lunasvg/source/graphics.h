@@ -330,6 +330,7 @@ enum class PathCommand {
 class Path {
 public:
     Path() = default;
+    explicit Path(plutovg_path_t* data) : m_data(data) {} // takes ownership
     Path(const Path& path);
     Path(Path&& path);
     ~Path();

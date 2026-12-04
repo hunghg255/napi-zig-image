@@ -105,6 +105,7 @@ enum class ElementID : uint8_t {
     Svg,
     Symbol,
     Text,
+    TextPath,
     Tspan,
     Use
 };
