@@ -298,7 +298,7 @@ pub fn huerotate(img: *Image, degrees: i32) void {
                     s[i + c] = if (T == f32) blk: {
                         const v: f32 = @floatCast(out[c]);
                         break :blk if (v < 0) 0 else v;
-                    } else satCast(T, std.math.clamp(out[c], 0, toF64(maxValue(T))));
+                    } else satCast(T, clampF(out[c], 0, toF64(maxValue(T))));
                 }
             }
         },
@@ -492,10 +492,9 @@ fn separable(comptime T: type, comptime K: type, comptime n: usize, src: []const
                 var acc: V = loadV(A, L, T, row[s..][0..L]) * @as(V, @splat(hc));
                 for (0..half) |i| {
                     const d = (half - i) * n;
-                    const sum = loadV(A, L, T, row[s - d ..][0..L]) + loadV(A, L, T, row[s + d ..][0..L]);
-                    acc = if (A == f32 and fused) @mulAdd(V, sum, @as(V, @splat(kernel[i])), acc) else acc + sum * @as(V, @splat(kernel[i]));
+                    acc = tap(T, A, L, acc, row[s - d ..][0..L], row[s + d ..][0..L], kernel[i]);
                 }
-                inline for (0..L) |k| out[s + k] = store(T, A, acc[k]);
+                storeV(T, A, L, out[s..][0..L], acc);
             }
             while (s < w * n) : (s += 1) out[s] = rowSample(T, K, A, n, row, w, s / n, s % n, kernel);
         },
@@ -511,10 +510,9 @@ fn separable(comptime T: type, comptime K: type, comptime n: usize, src: []const
                     for (0..half) |i| {
                         const ya = clampIndex(@as(isize, @intCast(y)) + @as(isize, @intCast(i)) - @as(isize, @intCast(half)), h);
                         const yb = clampIndex(@as(isize, @intCast(y)) + @as(isize, @intCast(half)) - @as(isize, @intCast(i)), h);
-                        const sum = loadV(A, L, T, src[ya * stride + x ..][0..L]) + loadV(A, L, T, src[yb * stride + x ..][0..L]);
-                        acc = if (A == f32 and fused) @mulAdd(V, sum, @as(V, @splat(kernel[i])), acc) else acc + sum * @as(V, @splat(kernel[i]));
+                        acc = tap(T, A, L, acc, src[ya * stride + x ..][0..L], src[yb * stride + x ..][0..L], kernel[i]);
                     }
-                    inline for (0..L) |k| out[x + k] = store(T, A, acc[k]);
+                    storeV(T, A, L, out[x..][0..L], acc);
                 }
                 while (x < stride) : (x += 1) {
                     var acc: A = widen(A, center[x]) * hc;
@@ -542,6 +540,21 @@ inline fn rowSample(comptime T: type, comptime K: type, comptime A: type, compti
     return store(T, A, acc);
 }
 
+/// One pair of taps: `acc + k * (a + b)`.
+inline fn tap(comptime T: type, comptime A: type, comptime L: usize, acc: @Vector(L, A), a: *const [L]T, b: *const [L]T, k: A) @Vector(L, A) {
+    const V = @Vector(L, A);
+    if (T == u8 and A == u32) {
+        // The sum of two u8 and the Q15 weight fit u16: a widening u16
+        // multiply (one instruction per four lanes on WebAssembly).
+        const x: @Vector(L, u16) = @as(@Vector(L, u8), a.*);
+        const y: @Vector(L, u16) = @as(@Vector(L, u8), b.*);
+        const k16: @Vector(L, u16) = @splat(@intCast(k));
+        return acc + @as(V, x + y) * @as(V, k16);
+    }
+    const sum = loadV(A, L, T, a) + loadV(A, L, T, b);
+    return if (A == f32 and fused) @mulAdd(V, sum, @as(V, @splat(k)), acc) else acc + sum * @as(V, @splat(k));
+}
+
 inline fn loadV(comptime A: type, comptime L: usize, comptime T: type, s: *const [L]T) @Vector(L, A) {
     const v: @Vector(L, T) = s.*;
     return if (A == T) v else if (A == f32) @floatFromInt(v) else @intCast(v);
@@ -562,6 +575,20 @@ inline fn mulAcc(comptime A: type, acc: A, s: A, k: A) A {
 /// FMA: on AArch64, and not in upstream's x86-64 (baseline) and wasm32
 /// binaries.
 const fused = @import("builtin").cpu.arch == .aarch64;
+
+/// `store` of a vector of accumulators (whole vectors where the
+/// arithmetic is integer, or f32 kept as is).
+inline fn storeV(comptime T: type, comptime A: type, comptime L: usize, out: *[L]T, acc: @Vector(L, A)) void {
+    if (A == f32 and T != f32) {
+        inline for (0..L) |k| out[k] = store(T, A, acc[k]);
+    } else if (A == f32) {
+        out.* = acc;
+    } else {
+        const max: @Vector(L, A) = @splat(std.math.maxInt(T));
+        const v: @Vector(L, T) = @intCast(@min((acc + @as(@Vector(L, A), @splat(1 << 14))) >> @splat(15), max));
+        out.* = v;
+    }
+}
 
 inline fn store(comptime T: type, comptime A: type, v: A) T {
     if (A == f32) return if (T == f32) v else roundCast(T, v);
