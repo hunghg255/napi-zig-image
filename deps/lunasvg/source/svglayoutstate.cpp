@@ -2,6 +2,7 @@
 #include "svgelement.h"
 #include "svgparserutils.h"
 
+#include <cmath>
 #include <optional>
 
 namespace lunasvg {
@@ -161,7 +162,27 @@ static Length parseLengthOrNormal(std::string_view input)
 
 static float parseFontSize(std::string_view input, const SVGLayoutState* state)
 {
-    auto length = parseLength(input, LengthNegativeMode::Forbid, Length(12, LengthUnits::None));
+    Length length;
+    if(!length.parse(input, LengthNegativeMode::Forbid)) {
+        // usvg: the named sizes step by a factor of 1.2 from the parent's
+        // size, and an invalid value keeps it.
+        static const struct {
+            std::string_view name;
+            int step;
+        } names[] = {
+            {"xx-small", -3}, {"x-small", -2}, {"small", -1}, {"medium", 0},
+            {"large", 1}, {"x-large", 2}, {"xx-large", 3}, {"smaller", -1}, {"larger", 1}
+        };
+
+        for(const auto& entry : names) {
+            if(input == entry.name) {
+                return state->font_size() * std::pow(1.2f, entry.step);
+            }
+        }
+
+        return state->font_size();
+    }
+
     if(length.units() == LengthUnits::Percent)
         return length.value() * state->font_size() / 100.f;
     if(length.units() == LengthUnits::Ex)

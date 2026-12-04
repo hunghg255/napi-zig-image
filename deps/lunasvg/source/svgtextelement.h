@@ -1,71 +1,19 @@
 #ifndef LUNASVG_SVGTEXTELEMENT_H
 #define LUNASVG_SVGTEXTELEMENT_H
 
+// napi-zig-image: text is laid out by a port of usvg's text layout
+// (src/c/svg_textlayout.cpp: HarfBuzz shaping, fontdb-style font matching)
+// instead of lunasvg's own. This file collects the text chunks and spans of
+// a `text` element the way usvg's `parser/text.rs` does, and draws the
+// outlines the layout returns.
+
 #include "svgelement.h"
 
-#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace lunasvg {
-
-class SVGTextPositioningElement;
-class SVGTextElement;
-
-struct SVGCharacterPosition {
-    std::optional<float> x;
-    std::optional<float> y;
-    std::optional<float> dx;
-    std::optional<float> dy;
-    std::optional<float> rotate;
-};
-
-using SVGCharacterPositions = std::map<size_t, SVGCharacterPosition>;
-
-struct SVGTextPosition {
-    SVGTextPosition(const SVGNode* node, size_t startOffset, size_t endOffset)
-        : node(node), startOffset(startOffset), endOffset(endOffset)
-    {}
-
-    const SVGNode* node;
-    size_t startOffset;
-    size_t endOffset;
-};
-
-using SVGTextPositionList = std::vector<SVGTextPosition>;
-
-struct SVGTextFragment {
-    explicit SVGTextFragment(const SVGTextPositioningElement* element) : element(element) {}
-    const SVGTextPositioningElement* element;
-    Transform lengthAdjustTransform;
-    size_t offset = 0;
-    size_t length = 0;
-    bool startsNewTextChunk = false;
-    float x = 0;
-    float y = 0;
-    float width = 0;
-    float height = 0;
-    float angle = 0;
-};
-
-using SVGTextFragmentList = std::vector<SVGTextFragment>;
-
-class SVGTextFragmentsBuilder {
-public:
-    SVGTextFragmentsBuilder(std::u32string& text, SVGTextFragmentList& fragments);
-
-    void build(const SVGTextElement* textElement);
-
-private:
-    void handleText(const SVGTextNode* node);
-    void handleElement(const SVGTextPositioningElement* element);
-    void fillCharacterPositions(const SVGTextPosition& position);
-    std::u32string& m_text;
-    SVGTextFragmentList& m_fragments;
-    SVGCharacterPositions m_characterPositions;
-    SVGTextPositionList m_textPositions;
-    size_t m_characterOffset = 0;
-    float m_x = 0;
-    float m_y = 0;
-};
 
 class SVGTextContentElement : public SVGGraphicsElement {
 public:
@@ -73,48 +21,20 @@ public:
 
     bool isTextContentElement() const final { return true; }
 
-    const SVGLength& textLength() const { return m_textLength; }
-    LengthAdjust lengthAdjust() const { return m_lengthAdjust.value(); }
-
-    const Font& font() const { return m_font; }
     const SVGPaintServer& fill() const { return m_fill; }
     const SVGPaintServer& stroke() const { return m_stroke; }
-
-    bool isVerticalWritingMode() const { return m_writing_mode == WritingMode::Vertical; }
-    bool isUprightTextOrientation() const { return m_text_orientation == TextOrientation::Upright; }
-
-    float stroke_width() const { return m_stroke_width; }
-    float letter_spacing() const { return m_letter_spacing; }
-    float word_spacing() const { return m_word_spacing; }
-    float baseline_offset() const { return m_baseline_offset; }
-    AlignmentBaseline alignment_baseline() const { return m_alignment_baseline; }
-    DominantBaseline dominant_baseline() const { return m_dominant_baseline; }
-    TextAnchor text_anchor() const { return m_text_anchor; }
-    WhiteSpace white_space() const { return m_white_space; }
-    Direction direction() const { return m_direction; }
+    const StrokeData& strokeData() const { return m_strokeData; }
+    FillRule fill_rule() const { return m_fill_rule; }
+    FillRule clip_rule() const { return m_clip_rule; }
 
     void layoutElement(const SVGLayoutState& state) override;
 
 private:
-    float convertBaselineOffset(const BaselineShift& baselineShift) const;
-    SVGLength m_textLength;
-    SVGEnumeration<LengthAdjust> m_lengthAdjust;
-
-    Font m_font;
     SVGPaintServer m_fill;
     SVGPaintServer m_stroke;
-
-    float m_stroke_width = 1.f;
-    float m_letter_spacing = 0.f;
-    float m_word_spacing = 0.f;
-    float m_baseline_offset = 0.f;
-    AlignmentBaseline m_alignment_baseline = AlignmentBaseline::Auto;
-    DominantBaseline m_dominant_baseline = DominantBaseline::Auto;
-    TextAnchor m_text_anchor = TextAnchor::Start;
-    WhiteSpace m_white_space = WhiteSpace::Default;
-    WritingMode m_writing_mode = WritingMode::Horizontal;
-    TextOrientation m_text_orientation = TextOrientation::Mixed;
-    Direction m_direction = Direction::Ltr;
+    StrokeData m_strokeData;
+    FillRule m_fill_rule = FillRule::NonZero;
+    FillRule m_clip_rule = FillRule::NonZero;
 };
 
 class SVGTextPositioningElement : public SVGTextContentElement {
@@ -142,21 +62,39 @@ public:
     SVGTSpanElement(Document* document);
 };
 
+// Its x / y / dx / dy are ignored, as usvg does.
+class SVGTextPathElement final : public SVGTextPositioningElement, public SVGURIReference {
+public:
+    SVGTextPathElement(Document* document);
+};
+
+struct SVGTextOutline {
+    Path path;
+    const SVGTextContentElement* owner = nullptr; // the element whose fill and stroke paint it
+    bool strokeFirst = false;
+    bool visible = true;
+};
+
 class SVGTextElement final : public SVGTextPositioningElement {
 public:
     SVGTextElement(Document* document);
 
-    Rect fillBoundingBox() const final { return boundingBox(false); }
-    Rect strokeBoundingBox() const final { return boundingBox(true); }
+    Rect fillBoundingBox() const final { return m_fillBoundingBox; }
+    Rect strokeBoundingBox() const final { return m_strokeBoundingBox; }
 
     void layout(SVGLayoutState& state) final;
     void render(SVGRenderState& state) const final;
 
 private:
-    Rect boundingBox(bool includeStroke) const;
-    SVGTextFragmentList m_fragments;
-    std::u32string m_text;
+    void buildLayout();
+    std::vector<SVGTextOutline> m_outlines;
+    Rect m_fillBoundingBox = Rect::Empty;
+    Rect m_strokeBoundingBox = Rect::Empty;
 };
+
+// The CSS `font` shorthand as usvg expands it (svgtypes' FontShorthand);
+// false when it does not parse.
+bool expandFontShorthand(std::string_view value, std::vector<std::pair<PropertyID, std::string>>& out);
 
 } // namespace lunasvg
 

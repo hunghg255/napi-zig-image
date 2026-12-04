@@ -134,6 +134,7 @@ const JpegImage = extern struct { pixels: ?[*]u8, width: c_uint, height: c_uint,
 
 extern fn nzi_jpeg_info(data: [*]const u8, len: usize, info: *JpegInfo, msg: [*]u8, msg_len: usize) c_int;
 extern fn nzi_jpeg_decode(data: [*]const u8, len: usize, out: *JpegImage, msg: [*]u8, msg_len: usize) c_int;
+extern fn nzi_jpeg_decode_raw(data: [*]const u8, len: usize, out: *JpegImage, msg: [*]u8, msg_len: usize) c_int;
 extern fn nzi_jpeg_transcode(data: [*]const u8, len: usize, optimize_scans: c_int, out: *?[*]u8, out_len: *usize, msg: [*]u8, msg_len: usize) c_int;
 extern fn nzi_jpeg_encode_max(pixels: [*]const u8, width: c_uint, height: c_uint, channels: c_int, quality: c_int, out: *?[*]u8, out_len: *usize, msg: [*]u8, msg_len: usize) c_int;
 extern fn nzi_jpeg_encode(pixels: [*]const u8, width: c_uint, height: c_uint, channels: c_int, quality: c_int, progressive: c_int, out: *?[*]u8, out_len: *usize, msg: [*]u8, msg_len: usize) c_int;
@@ -182,6 +183,26 @@ pub fn jpegDecode(data: []const u8, msg: *Message) error{ DecodeFailed, OutOfMem
     const color: image.ColorType = if (out.channels == 1) .L8 else .Rgb8;
     const len = @as(usize, out.width) * out.height * @as(usize, @intCast(out.channels));
     return Image.fromMalloc(out.width, out.height, color, out.pixels.?, len);
+}
+
+/// 8-bit samples straight from a JPEG, in its own color space (no color
+/// conversion: YCbCr stays YCbCr), one channel per component. The pixels are
+/// malloc'd; free them with `std.c.free`.
+pub const RawJpeg = struct { pixels: []u8, width: u32, height: u32, channels: u32 };
+
+pub fn jpegDecodeRaw(data: []const u8, msg: *Message) error{ DecodeFailed, OutOfMemory }!RawJpeg {
+    var out: JpegImage = undefined;
+    msg.buf[0] = 0;
+    const rc = nzi_jpeg_decode_raw(data.ptr, data.len, &out, &msg.buf, msg.buf.len);
+    if (rc == -3) return error.OutOfMemory;
+    if (rc != 0) {
+        msg.fromC();
+        if (msg.len == 0) msg.set("Invalid JPEG dimensions", .{});
+        return error.DecodeFailed;
+    }
+    const channels: u32 = @intCast(out.channels);
+    const len = @as(usize, out.width) * out.height * channels;
+    return .{ .pixels = out.pixels.?[0..len], .width = out.width, .height = out.height, .channels = channels };
 }
 
 /// Encodes 8-bit gray or RGB pixels. The result is malloc'd.

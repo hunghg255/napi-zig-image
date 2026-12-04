@@ -1,5 +1,6 @@
 #include "lunasvg.h"
 #include "svgelement.h"
+#include "svgtextelement.h"
 #include "svgparserutils.h"
 
 #include <cassert>
@@ -524,8 +525,17 @@ static bool parseDeclarations(std::string_view& input, DeclarationList& declarat
             declaration.specificity = 0x1000;
         }
 
-        if(declaration.id != PropertyID::Unknown)
+        if(declaration.id != PropertyID::Unknown) {
             declarations.push_back(std::move(declaration));
+        } else if(name == "font") {
+            std::vector<std::pair<PropertyID, std::string>> longhands;
+            if(expandFontShorthand(declaration.value, longhands)) {
+                for(auto& [id, text] : longhands) {
+                    declarations.push_back({declaration.specificity, id, std::move(text)});
+                }
+            }
+        }
+
         skipOptionalSpacesOrDelimiter(input, ';');
     } while(!input.empty() && input.front() != '}');
     return skipDelimiter(input, '}');
@@ -607,8 +617,16 @@ inline void parseInlineStyle(std::string_view input, SVGElement* element)
         }
 
         auto id = csspropertyid(name);
-        if(id != PropertyID::Unknown)
+        if(id != PropertyID::Unknown) {
             element->setAttribute(0x100, id, value);
+        } else if(name == "font") {
+            std::vector<std::pair<PropertyID, std::string>> longhands;
+            if(expandFontShorthand(value, longhands)) {
+                for(const auto& [id, text] : longhands) {
+                    element->setAttribute(0x100, id, text);
+                }
+            }
+        }
         skipOptionalSpacesOrDelimiter(input, ';');
     }
 }
@@ -717,7 +735,7 @@ bool Document::parse(const char* data, size_t length)
     auto handleText = [&](std::string_view text, bool in_cdata) {
         if(text.empty() || currentElement == nullptr || ignoring > 0)
             return;
-        if(currentElement->id() != ElementID::Text && currentElement->id() != ElementID::Tspan && currentElement->id() != ElementID::Style) {
+        if(currentElement->id() != ElementID::Text && currentElement->id() != ElementID::Tspan && currentElement->id() != ElementID::TextPath && currentElement->id() != ElementID::Style) {
             return;
         }
 

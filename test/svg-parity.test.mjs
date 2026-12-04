@@ -274,19 +274,50 @@ for (const [name, svg] of Object.entries(shapes)) {
   })
 }
 
-// Text goes through a different font stack (stb_truetype on the system
-// fonts here, fontdb + harfrust upstream): glyph shapes and advances can
-// differ, so only "something is drawn in the same area" is checked.
+// Text: the same layout as usvg (HarfBuzz shaping, fontdb's font matching
+// and fallback, the same metrics), so with the same fonts both draw the
+// same glyphs in the same places. The system's fonts are used on both
+// sides (FONTCONFIG_FILE picks others on Linux); without any, upstream
+// draws no text and the case is skipped. Same limits as for the shapes.
 // (WebAssembly: there are no system fonts, so no text, as with upstream's
 // wasm build.)
-test('text renders with system fonts', { skip: zig.__napiBindingTarget !== 'native' && 'no system fonts on WebAssembly' }, (t) => {
-  const svg = `<svg ${NS} width="200" height="60"><text x="10" y="40" font-family="sans-serif" font-size="30">Hello SVG</text></svg>`
-  const want = outcome(upstream, svg)
-  const got = outcome(zig, svg)
-  assert.deepEqual([got.width, got.height], [want.width, want.height])
-  const ink = (px) => { let n = 0; for (let i = 3; i < px.length; i += 4) if (px[i] > 128) n++; return n }
-  const wantInk = ink(want.pixels)
-  if (wantInk === 0) return t.skip('no fonts installed (upstream drew no text either)')
-  const gotInk = ink(got.pixels)
-  assert.ok(gotInk > wantInk * 0.6 && gotInk < wantInk * 1.6, `ink ${gotInk} vs upstream ${wantInk}`)
-})
+const texts = {
+  'text: basic': `<svg ${NS} width="200" height="60"><text x="10" y="40" font-family="sans-serif" font-size="30">Hello SVG</text></svg>`,
+  'text: kerning and ligatures': `<svg ${NS} width="240" height="60"><text x="10" y="40" font-family="serif" font-size="32">AVATAR office</text></svg>`,
+  'text: anchor, spacing and textLength': `<svg ${NS} width="240" height="120" font-family="sans-serif" font-size="18">
+    <text x="120" y="30" text-anchor="middle" letter-spacing="3">Centered text</text>
+    <text x="230" y="60" text-anchor="end" word-spacing="12">to the end</text>
+    <text x="10" y="95" textLength="200" lengthAdjust="spacingAndGlyphs">Stretched</text></svg>`,
+  'text: tspan positions and rotate': `<svg ${NS} width="240" height="100" font-family="sans-serif" font-size="20">
+    <text x="10 30 50" y="40" rotate="0 20 -20 10">Positions<tspan dy="20" fill="red" font-weight="bold">bold</tspan><tspan dx="10" font-style="italic">it</tspan></text></svg>`,
+  'text: textPath': `<svg ${NS} width="240" height="140"><path id="p" d="M20 120 Q120 0 220 120" fill="none"/>
+    <text font-family="sans-serif" font-size="18"><textPath href="#p" startOffset="10%">Text along a curved path</textPath></text></svg>`,
+  'text: decoration and baseline shift': `<svg ${NS} width="240" height="80" font-family="serif" font-size="22">
+    <text x="10" y="45" text-decoration="underline">Under<tspan text-decoration="line-through" fill="blue">struck</tspan>x<tspan baseline-shift="super" font-size="14">2</tspan>y<tspan baseline-shift="sub">i</tspan></text></svg>`,
+  'text: vertical writing': `<svg ${NS} width="60" height="220"><text x="30" y="10" writing-mode="tb" font-family="sans-serif" font-size="20">Vertical</text></svg>`,
+  'text: bidi and Arabic': `<svg ${NS} width="240" height="60"><text x="10" y="40" font-family="sans-serif" font-size="22">abc שלום مرحبا 123</text></svg>`,
+  'text: tref, font shorthand and small caps': `<svg ${NS} width="240" height="90"><defs><text id="t">Referenced</text></defs>
+    <text x="10" y="35" style="font: italic bold 22px serif"><tref href="#t"/></text>
+    <text x="10" y="75" font-family="sans-serif" font-size="22" font-variant="small-caps">Small Caps</text></svg>`,
+  'text: whitespace and xml:space': `<svg ${NS} width="240" height="80" font-family="sans-serif" font-size="18">
+    <text x="10" y="30">  many    spaces <tspan>  inside  </tspan> end </text>
+    <text x="10" y="60" xml:space="preserve">  kept    spaces </text></svg>`,
+  'text: gradient, stroke and paint-order': `<svg ${NS} width="240" height="70"><linearGradient id="g"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient>
+    <text x="10" y="50" font-family="sans-serif" font-size="44" font-weight="bold" fill="url(#g)" stroke="black" stroke-width="1.5" paint-order="stroke">Paint</text></svg>`,
+  'text: clip path': `<svg ${NS} width="200" height="80"><clipPath id="c"><text x="10" y="60" font-family="sans-serif" font-size="60" font-weight="bold">CLIP</text></clipPath>
+    <rect width="200" height="80" fill="teal" clip-path="url(#c)"/></svg>`,
+}
+
+for (const [name, svg] of Object.entries(texts)) {
+  test(`renders like upstream: ${name}`, { skip: zig.__napiBindingTarget !== 'native' && 'no system fonts on WebAssembly' }, (t) => {
+    const want = outcome(upstream, svg)
+    const got = outcome(zig, svg)
+    assert.equal(got.message, want.message)
+    assert.deepEqual([got.width, got.height], [want.width, want.height])
+    if (!want.pixels.some((v, i) => i % 4 === 3 && v !== 0)) return t.skip('no fonts installed (upstream drew no text either)')
+    const { differ, mean } = pixelDiff(want.pixels, got.pixels)
+    if (process.env.SVG_DIFF) console.log(name, `${(differ * 100).toFixed(3)}%`, mean.toFixed(3))
+    assert.ok(differ <= 0.005, `${(differ * 100).toFixed(3)}% of the pixels differ (limit 0.5%)`)
+    assert.ok(mean < 1.0, `mean difference ${mean.toFixed(3)} (limit 1.0)`)
+  })
+}

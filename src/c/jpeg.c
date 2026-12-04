@@ -62,8 +62,11 @@ int nzi_jpeg_info(const unsigned char *data, size_t len, struct nzi_jpeg_info *i
 }
 
 // Decodes to 8-bit gray (1 channel) or RGB (3 channels). CMYK / YCCK
-// images are converted to RGB (Adobe files store inverted CMYK).
-int nzi_jpeg_decode(const unsigned char *data, size_t len, struct nzi_jpeg_image *out, char *msg, size_t msg_len) {
+// images are converted to RGB (Adobe files store inverted CMYK). With
+// `raw`, the samples stay in the file's color space (no conversion, one
+// channel per component), as TIFF's JPEG compression wants them.
+static int jpeg_decode(const unsigned char *data, size_t len, int raw, struct nzi_jpeg_image *out, char *msg,
+                       size_t msg_len) {
   struct jpeg_decompress_struct cinfo;
   struct nzi_err err;
   unsigned char *volatile pixels = NULL;
@@ -79,9 +82,12 @@ int nzi_jpeg_decode(const unsigned char *data, size_t len, struct nzi_jpeg_image
   jpeg_create_decompress(&cinfo);
   jpeg_mem_src(&cinfo, data, (unsigned long)len);
   jpeg_read_header(&cinfo, TRUE);
-  int cmyk = cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK;
+  int cmyk = !raw && (cinfo.jpeg_color_space == JCS_CMYK || cinfo.jpeg_color_space == JCS_YCCK);
   int channels;
-  if (cinfo.jpeg_color_space == JCS_GRAYSCALE) {
+  if (raw) {
+    cinfo.out_color_space = cinfo.jpeg_color_space;
+    channels = cinfo.num_components;
+  } else if (cinfo.jpeg_color_space == JCS_GRAYSCALE) {
     cinfo.out_color_space = JCS_GRAYSCALE;
     channels = 1;
   } else if (cmyk) {
@@ -143,6 +149,14 @@ int nzi_jpeg_decode(const unsigned char *data, size_t len, struct nzi_jpeg_image
   out->height = (unsigned)h;
   out->channels = channels;
   return 0;
+}
+
+int nzi_jpeg_decode(const unsigned char *data, size_t len, struct nzi_jpeg_image *out, char *msg, size_t msg_len) {
+  return jpeg_decode(data, len, 0, out, msg, msg_len);
+}
+
+int nzi_jpeg_decode_raw(const unsigned char *data, size_t len, struct nzi_jpeg_image *out, char *msg, size_t msg_len) {
+  return jpeg_decode(data, len, 1, out, msg, msg_len);
 }
 
 // Encodes 8-bit gray (channels = 1) or RGB (channels = 3) pixels. The

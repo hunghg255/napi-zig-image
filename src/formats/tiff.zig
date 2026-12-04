@@ -1,18 +1,27 @@
 //! TIFF: image-rs 0.25 `codecs::tiff` over the `tiff` crate 0.11. Decodes
 //! the first image of classic and BigTIFF files: strips or tiles, chunky or
-//! planar, uncompressed / LZW / PackBits / Deflate, horizontal and
-//! floating-point predictors, gray (1, 8, 16 bits), RGB(A) (8, 16 bits,
-//! 32-bit float) and CMYK (8, 16 bits, converted to RGB). Encodes
-//! uncompressed strips, byte for byte as the `tiff` crate's encoder.
+//! planar, uncompressed / LZW / PackBits / Deflate / JPEG / CCITT Group 4,
+//! horizontal and floating-point predictors, gray (1, 8, 16 bits), RGB(A)
+//! (8, 16 bits, 32-bit float) and CMYK (8, 16 bits, converted to RGB).
+//! Encodes uncompressed strips, byte for byte as the `tiff` crate's encoder.
 //!
-//! Not ported: JPEG and CCITT Group 4 compression (upstream decodes them
-//! through zune-jpeg / fax34); they fail as an unsupported compression.
+//! JPEG is the crate's "new-style" compression 7 only: each strip or tile is
+//! a JPEG stream, with the `JPEGTables` tag's tables in front of it, decoded
+//! by mozjpeg (zune-jpeg upstream) with no color conversion, so the samples
+//! come out in the photometric interpretation's space. Only RGB and gray
+//! decode in the end: image-rs has no YCbCr color type, so YCbCr files (what
+//! libtiff writes by default) fail as upstream's do. Old-style JPEG (6),
+//! Modified Huffman (2) and Group 3 (3) fail as an unsupported compression,
+//! as in the crate. Group 4 (4) goes through `fax.zig`, a port of the fax
+//! crate (fax34) the `tiff` crate uses. FillOrder is ignored, as upstream
+//! does.
 
 const std = @import("std");
 const builtin = @import("builtin");
 const util = @import("util.zig");
 const image = @import("../image.zig");
 const codecs = @import("../codecs.zig");
+const fax = @import("fax.zig");
 const Image = image.Image;
 const ColorType = image.ColorType;
 const Message = codecs.Message;
@@ -254,7 +263,7 @@ const Reader = struct {
     }
 
     fn find(self: *const Reader, tag: Tag) ?Entry {
-        for (self.entries.items) |e| if (e.tag == @intFromEnum(tag)) return e;
+        for (self.entries.items) |e| if (e.tag == @backingInt(tag)) return e;
         return null;
     }
 
@@ -334,6 +343,7 @@ const Layout = struct {
     offsets: []u64,
     byte_counts: []u64,
     chroma: [2]u16,
+    jpeg_tables: ?[]const u8 = null,
     big_endian: bool = false,
     color: TColor = undefined,
 };
@@ -346,6 +356,16 @@ fn readLayout(r: *Reader) util.DecodeError!Layout {
     const photo_raw = (try r.scalar(u16, .photometric)) orelse return unsupported(msg, "unknown photometric interpretation", .{});
     const photometric = std.enums.fromInt(Photometric, photo_raw) orelse return unsupported(msg, "unknown photometric interpretation", .{});
     const compression = (try r.scalar(u16, .compression)) orelse 1;
+    var jpeg_tables: ?[]const u8 = null;
+    if (compression == 7) if (r.find(.jpeg_tables)) |e| {
+        // (`into_u8_vec`: BYTE or UNDEFINED values, at least an SOI and an EOI.)
+        if (e.type != 1 and e.type != 7) return formatErr(msg, "tag has invalid type", .{});
+        const v = (try r.values(e)).?;
+        if (v.len < 2) return formatErr(msg, "tag `JPEGTables` did not have the expected value type", .{});
+        const bytes = try r.scratch.allocator().alloc(u8, v.len);
+        for (bytes, v) |*b, x| b.* = @intCast(x);
+        jpeg_tables = bytes;
+    };
     const samples = (try r.scalar(u16, .samples_per_pixel)) orelse 1;
     if (samples == 0) return formatErr(msg, "samples per pixel is zero", .{});
     const extra = (try r.vector(u16, .extra_samples)) orelse &.{};
@@ -354,7 +374,7 @@ fn readLayout(r: *Reader) util.DecodeError!Layout {
     if (try r.vector(u16, .sample_format)) |sf| {
         if (sf.len == 0) return formatErr(msg, "tag `SampleFormat` did not have the expected value type", .{});
         for (sf) |s| if (s != sf[0]) return unsupported(msg, "sample format {f} is unsupported", .{SampleFormats{ .v = sf }});
-        sample_format = @enumFromInt(sf[0]);
+        sample_format = @fromBackingInt(@intCast(sf[0]));
     }
     const bps = (try r.vector(u8, .bits_per_sample)) orelse @constCast(&[_]u8{1});
     if (bps.len != samples and bps.len != 1) return formatErr(msg, "inconsistent sizes encountered", .{});
@@ -394,6 +414,7 @@ fn readLayout(r: *Reader) util.DecodeError!Layout {
         .offsets = undefined,
         .byte_counts = undefined,
         .chroma = chroma,
+        .jpeg_tables = jpeg_tables,
     };
     const strips = r.has(.strip_byte_counts) and r.has(.strip_offsets) and !r.has(.tile_byte_counts) and !r.has(.tile_offsets);
     const tiles = !r.has(.strip_byte_counts) and !r.has(.strip_offsets) and r.has(.tile_byte_counts) and r.has(.tile_offsets);
@@ -488,10 +509,72 @@ fn readChunk(r: *Reader, l: *const Layout, index: usize, out: []u8) util.DecodeE
         5 => try lzwDecode(limited, out, msg),
         0x8005 => try packBits(limited, out, msg),
         8, 0x80B2 => try inflate(rest, out, msg),
+        7 => try readJpeg(limited, length, l.jpeg_tables, out, msg),
+        4 => try readGroup4(limited, l, out, msg),
         else => {
             var buf: [24]u8 = undefined;
             return unsupported(msg, "compression method {s} is unsupported", .{compressionName(&buf, l.compression)});
         },
+    }
+}
+
+/// `CompressionMethod::ModernJPEG`: the tables (less their EOI) and the
+/// chunk (less its SOI) make one JPEG stream, decoded without color
+/// conversion; the chunk is what that gives, read as uncompressed data.
+fn readJpeg(chunk: []const u8, length: u64, tables: ?[]const u8, out: []u8, msg: *Message) util.DecodeError!void {
+    var joined: std.ArrayList(u8) = .empty;
+    defer joined.deinit(util.alloc);
+    var stream = chunk;
+    if (tables) |t| {
+        if (length < 2) return formatErr(msg, "tag `JPEGTables` did not have the expected value type", .{});
+        if (chunk.len < 2) return util.fail(msg, util.eof_msg, .{});
+        try joined.ensureTotalCapacityPrecise(util.alloc, t.len - 2 + chunk.len - 2);
+        joined.appendSliceAssumeCapacity(t[0 .. t.len - 2]);
+        joined.appendSliceAssumeCapacity(chunk[2..]);
+        stream = joined.items;
+    }
+    const raw = codecs.jpegDecodeRaw(stream, msg) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.DecodeFailed => {
+            var why: [200]u8 = undefined;
+            const n = @min(msg.len, why.len);
+            @memcpy(why[0..n], msg.buf[0..n]);
+            return formatErr(msg, "compressed data is corrupt: {s}", .{why[0..n]});
+        },
+    };
+    defer std.c.free(raw.pixels.ptr);
+    if (raw.pixels.len < out.len) return util.fail(msg, util.eof_msg, .{});
+    @memcpy(out, raw.pixels[0..out.len]);
+}
+
+/// `Group4Reader`: lines of the chunk's width, at most the chunk's height
+/// of them, black as 1.
+fn readGroup4(chunk: []const u8, l: *const Layout, out: []u8, msg: *Message) util.DecodeError!void {
+    const width = std.math.cast(u16, l.chunk_w) orelse return intSizeErr(msg);
+    const height = std.math.cast(u16, l.chunk_h) orelse return intSizeErr(msg);
+    var g: fax.Group4 = .init(util.alloc, chunk, width);
+    defer g.deinit();
+    const row_bytes = (@as(usize, width) + 7) / 8;
+    const tail = try util.alloc.alloc(u8, row_bytes);
+    defer util.alloc.free(tail);
+    var o: usize = 0;
+    var y: u16 = 0;
+    while (o < out.len) : (y += 1) {
+        // (The decoder's end-of-block code, or the chunk's height: a short read.)
+        if (y >= height) return util.fail(msg, util.eof_msg, .{});
+        const more = g.advance() catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Invalid, error.Unsupported => return util.fail(msg, "Decode Error", .{}),
+        };
+        if (!more) return util.fail(msg, util.eof_msg, .{});
+        if (out.len - o >= row_bytes) {
+            g.line(out[o..][0..row_bytes]);
+            o += row_bytes;
+        } else {
+            g.line(tail);
+            @memcpy(out[o..], tail[0 .. out.len - o]);
+            o = out.len;
+        }
     }
 }
 
@@ -1109,6 +1192,10 @@ pub fn encode(img: Image, msg: *Message) util.EncodeError![]u8 {
     try w.le(u32, 0);
     std.mem.writeInt(u32, w.list.items[4..8], ifd, .little);
     return w.finish();
+}
+
+test {
+    _ = fax;
 }
 
 test "tiff: encode / decode round trips" {

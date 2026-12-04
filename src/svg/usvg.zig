@@ -386,13 +386,17 @@ fn conditionPassed(doc: *const xml.Document, id: xml.NodeId) bool {
 pub const Options = struct {
     /// Replaces the root's `width` and `height` (and drops its `x` / `y`).
     size: ?Size = null,
+    /// For the text content's scratch memory (freed before returning).
+    allocator: Allocator = std.heap.page_allocator,
 };
 
 const Writer = std.Io.Writer;
 
 /// Writes the document lunasvg renders.
 pub fn serialize(doc: *const xml.Document, root: xml.NodeId, options: Options, w: *Writer) Writer.Error!void {
-    try writeElement(doc, root, true, options, w);
+    var arena: std.heap.ArenaAllocator = .init(options.allocator);
+    defer arena.deinit();
+    try writeElement(doc, root, true, options, arena.allocator(), w);
 }
 
 fn writeEscaped(w: *Writer, text: []const u8, in_attr: bool) !void {
@@ -441,9 +445,30 @@ fn writeRadii(doc: *const xml.Document, id: xml.NodeId, w: *Writer) Writer.Error
     };
 }
 
-fn writeElement(doc: *const xml.Document, id: xml.NodeId, is_root: bool, options: Options, w: *Writer) Writer.Error!void {
+fn writeElement(doc: *const xml.Document, id: xml.NodeId, is_root: bool, options: Options, scratch: Allocator, w: *Writer) Writer.Error!void {
     const n = doc.node(id);
     const name = if (std.mem.eql(u8, n.name, "a")) "g" else if (std.mem.eql(u8, n.name, "switch")) "g" else n.name;
+    if (std.mem.eql(u8, n.name, "text")) return writeText(doc, id, scratch, w);
+    try writeStartTag(doc, id, name, is_root, options, w);
+
+    if (is_root) try writeStyleSheet(doc, w);
+
+    const is_switch = std.mem.eql(u8, n.name, "switch");
+    var c = n.first_child;
+    while (c != xml.none) : (c = doc.node(c).next_sibling) {
+        const child = doc.node(c);
+        if (child.kind == .text) continue;
+        if (!isSvgElement(doc, c) or isNamed(doc, c, "style")) continue;
+        if (isRendered(child.name) and !conditionPassed(doc, c)) continue;
+        try writeElement(doc, c, false, options, scratch, w);
+        // `switch` renders its first child that passes.
+        if (is_switch) break;
+    }
+    try w.print("</{s}>", .{name});
+}
+
+fn writeStartTag(doc: *const xml.Document, id: xml.NodeId, name: []const u8, is_root: bool, options: Options, w: *Writer) Writer.Error!void {
+    const n = doc.node(id);
     try w.print("<{s}", .{name});
 
     // An unprefixed `href` wins over `xlink:href`, whatever their order.
@@ -483,26 +508,210 @@ fn writeElement(doc: *const xml.Document, id: xml.NodeId, is_root: bool, options
     }
     if (is_root) if (options.size) |s| try w.print(" width=\"{d}\" height=\"{d}\"", .{ s.width, s.height });
     try w.writeByte('>');
+}
 
-    if (is_root) try writeStyleSheet(doc, w);
+// --- text content (svgtree's `text.rs`) -------------------------------------------------
 
-    const is_text = std.mem.eql(u8, n.name, "text") or std.mem.eql(u8, n.name, "tspan") or
-        std.mem.eql(u8, n.name, "textPath") or std.mem.eql(u8, n.name, "tref");
-    const is_switch = std.mem.eql(u8, n.name, "switch");
-    var c = n.first_child;
+const XmlSpace = enum { default, preserve };
+
+fn xmlSpaceOf(doc: *const xml.Document, id: xml.NodeId, default: XmlSpace) XmlSpace {
+    const v = doc.attribute(id, xml.ns_xml_uri, "space") orelse return default;
+    return if (std.mem.eql(u8, v, "preserve")) .preserve else .default;
+}
+
+/// One node of a `text` element's content as svgtree keeps it, in document
+/// order: `tspan` and `textPath` elements (`a` and `tref` become `tspan`)
+/// and text.
+const TextItem = struct {
+    depth: u32,
+    /// Element: its source node and the name written. Text: the parent's
+    /// `xml:space` as `trim_text_nodes` reads it (the parent's own
+    /// attribute, else the `text` element's).
+    src: xml.NodeId = xml.none,
+    tag: []const u8 = "",
+    is_text: bool = false,
+    space: XmlSpace = .default,
+    text: std.ArrayList(u8) = .empty,
+};
+
+const TextBuilder = struct {
+    doc: *const xml.Document,
+    gpa: Allocator,
+    items: std.ArrayList(TextItem) = .empty,
+    text_space: XmlSpace,
+
+    fn addText(self: *TextBuilder, depth: u32, raw: []const u8, space: XmlSpace, trim_space: XmlSpace) !void {
+        var item: TextItem = .{ .depth = depth, .is_text = true, .space = trim_space };
+        // `trim_text`: \r \n \t become spaces; runs of spaces collapse unless preserved.
+        var prev: u8 = '0';
+        for (raw) |c0| {
+            const c = switch (c0) {
+                '\r', '\n', '\t' => ' ',
+                else => c0,
+            };
+            if (space == .default and c == ' ' and c == prev) continue;
+            prev = c;
+            try item.text.append(self.gpa, c);
+        }
+        try self.items.append(self.gpa, item);
+    }
+
+    fn collect(self: *TextBuilder, parent: xml.NodeId, depth: u32, space: XmlSpace) !void {
+        const doc = self.doc;
+        const parent_is_text = std.mem.eql(u8, doc.node(parent).name, "text");
+        var c = doc.node(parent).first_child;
+        while (c != xml.none) : (c = doc.node(c).next_sibling) {
+            const n = doc.node(c);
+            if (n.kind == .text) {
+                const trim_space = if (depth == 0) self.text_space else xmlSpaceOf(doc, parent, self.text_space);
+                try self.addText(depth + 1, n.name, space, trim_space);
+                continue;
+            }
+            if (!isSvgElement(doc, c)) continue;
+            var tag = n.name;
+            if (std.mem.eql(u8, tag, "a")) tag = "tspan";
+            const is_tref = std.mem.eql(u8, tag, "tref");
+            if (!(std.mem.eql(u8, tag, "tspan") or is_tref or std.mem.eql(u8, tag, "textPath"))) continue;
+            // `textPath` must be a direct `text` child.
+            if (std.mem.eql(u8, tag, "textPath") and !parent_is_text) continue;
+            if (is_tref) tag = "tspan";
+            try self.items.append(self.gpa, .{ .depth = depth + 1, .src = c, .tag = tag });
+            const child_space = xmlSpaceOf(doc, c, space);
+            if (is_tref) {
+                const href = doc.attribute(c, xlink_ns, "href") orelse doc.attribute(c, null, "href");
+                if (href) |h| if (try self.trefText(h)) |text| {
+                    try self.addText(depth + 2, text, child_space, xmlSpaceOf(doc, c, self.text_space));
+                };
+            } else {
+                try self.collect(c, depth + 1, child_space);
+            }
+        }
+    }
+
+    /// All the character data of the element `href` names (`resolve_tref_text`).
+    fn trefText(self: *TextBuilder, href: []const u8) !?[]const u8 {
+        const doc = self.doc;
+        const trimmed = std.mem.trim(u8, href, " \t\n\r");
+        if (trimmed.len < 2 or trimmed[0] != '#') return null;
+        const want = trimmed[1..];
+        for (doc.nodes, 0..) |n, i| {
+            if (n.kind != .element) continue;
+            const v = doc.attribute(@intCast(i), null, "id") orelse continue;
+            if (!std.mem.eql(u8, v, want)) continue;
+            if (!isSvgElement(doc, @intCast(i))) return null;
+            var out: std.ArrayList(u8) = .empty;
+            try appendDescendantText(doc, @intCast(i), self.gpa, &out);
+            return if (out.items.len == 0) null else out.items;
+        }
+        return null;
+    }
+
+    /// `trim_text_nodes`: removes the spaces left at the edges of the text
+    /// nodes, as one run across the nodes.
+    fn trimNodes(self: *TextBuilder) void {
+        var nodes: std.ArrayList(*TextItem) = .empty;
+        defer nodes.deinit(self.gpa);
+        for (self.items.items) |*it| if (it.is_text) nodes.append(self.gpa, it) catch return;
+        const list = nodes.items;
+        if (list.len == 1) {
+            if (self.text_space == .preserve) return;
+            const t = &list[0].text;
+            if (t.items.len == 1) {
+                if (t.items[0] == ' ') t.clearRetainingCapacity();
+            } else if (t.items.len > 1) {
+                if (t.items[0] == ' ') _ = t.orderedRemove(0);
+                if (t.items[t.items.len - 1] == ' ') _ = t.pop();
+            }
+            return;
+        }
+        if (list.len < 2) return;
+        const len = list.len - 1;
+        var last_non_empty: ?*TextItem = null;
+        var i: usize = 0;
+        while (i < len) : (i += 1) {
+            var n1 = list[i];
+            const n2 = list[i + 1];
+            const depth1 = list[i].depth;
+            const depth2 = n2.depth;
+            if (n1.text.items.len == 0) if (last_non_empty) |n| {
+                n1 = n;
+            };
+            const s1 = n1.space;
+            const s2 = n2.space;
+            const t1 = n1.text.items;
+            const t2 = n2.text.items;
+            const c1: ?u8 = if (t1.len > 0) t1[0] else null;
+            const c2: ?u8 = if (t1.len > 0) t1[t1.len - 1] else null;
+            const c3: ?u8 = if (t2.len > 0) t2[0] else null;
+            const c4: ?u8 = if (t2.len > 0) t2[t2.len - 1] else null;
+
+            if (depth1 < depth2) {
+                if (c3 == ' ' and s2 == .default) _ = n2.text.orderedRemove(0);
+            } else if (c2 == ' ' and c2 == c3) {
+                if (s1 == .default and s2 == .default) {
+                    _ = n1.text.pop();
+                } else if (s1 == .preserve and s2 == .default) {
+                    _ = n2.text.orderedRemove(0);
+                }
+            }
+
+            const is_first = i == 0;
+            const is_last = i == len - 1;
+            if (is_first and c1 == ' ' and s1 == .default and n1.text.items.len != 0) {
+                _ = n1.text.orderedRemove(0);
+            } else if (is_last and c4 == ' ' and n2.text.items.len != 0 and s2 == .default) {
+                _ = n2.text.pop();
+            }
+
+            if (is_last and c2 == ' ' and n1.text.items.len != 0 and n2.text.items.len == 0 and
+                n1.text.items[n1.text.items.len - 1] == ' ')
+            {
+                _ = n1.text.pop();
+            }
+
+            if (std.mem.trim(u8, n1.text.items, &std.ascii.whitespace).len != 0) last_non_empty = n1;
+        }
+    }
+};
+
+fn appendDescendantText(doc: *const xml.Document, id: xml.NodeId, gpa: Allocator, out: *std.ArrayList(u8)) Allocator.Error!void {
+    var c = doc.node(id).first_child;
     while (c != xml.none) : (c = doc.node(c).next_sibling) {
-        const child = doc.node(c);
-        if (child.kind == .text) {
-            if (is_text) try writeEscaped(w, child.name, false);
+        const n = doc.node(c);
+        if (n.kind == .text) try out.appendSlice(gpa, n.name) else if (n.kind == .element) try appendDescendantText(doc, c, gpa, out);
+    }
+}
+
+/// A `text` element with its content as svgtree normalizes it: whitespace
+/// processed (`xml:space`), `tref` replaced by a `tspan` holding the text it
+/// references, `a` as `tspan`, and the elements that cannot be in text
+/// left out. lunasvg takes the text as written.
+fn writeText(doc: *const xml.Document, id: xml.NodeId, gpa: Allocator, w: *Writer) Writer.Error!void {
+    var space: XmlSpace = .default;
+    var a = id;
+    while (a != xml.none and doc.node(a).kind == .element) : (a = doc.node(a).parent) {
+        if (doc.attribute(a, xml.ns_xml_uri, "space") != null) {
+            space = xmlSpaceOf(doc, a, .default);
+            break;
+        }
+    }
+    var b: TextBuilder = .{ .doc = doc, .gpa = gpa, .text_space = space };
+    b.collect(id, 0, space) catch return error.WriteFailed;
+    b.trimNodes();
+
+    try writeStartTag(doc, id, "text", false, .{}, w);
+    var open: std.ArrayList([]const u8) = .empty;
+    for (b.items.items) |it| {
+        while (open.items.len >= it.depth) try w.print("</{s}>", .{open.pop().?});
+        if (it.is_text) {
+            try writeEscaped(w, it.text.items, false);
             continue;
         }
-        if (!isSvgElement(doc, c) or isNamed(doc, c, "style")) continue;
-        if (isRendered(child.name) and !conditionPassed(doc, c)) continue;
-        try writeElement(doc, c, false, options, w);
-        // `switch` renders its first child that passes.
-        if (is_switch) break;
+        try writeStartTag(doc, it.src, it.tag, false, .{}, w);
+        open.append(gpa, it.tag) catch return error.WriteFailed;
     }
-    try w.print("</{s}>", .{name});
+    while (open.pop()) |tag| try w.print("</{s}>", .{tag});
+    try w.writeAll("</text>");
 }
 
 /// Every `style` element of the document (`text/css` or no type), in
@@ -536,4 +745,25 @@ test "lengths and view boxes" {
     try std.testing.expectEqual(ViewBox{ .x = 0, .y = 0, .w = 10, .h = 20 }, parseViewBox("0,0 10 20").?);
     try std.testing.expectEqual(@as(?ViewBox, null), parseViewBox("0 0 0 20"));
     try std.testing.expectEqual(@as(?ViewBox, null), parseViewBox("0 0 10"));
+}
+
+test "text content: whitespace, tref and a" {
+    const gpa = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(gpa);
+    defer arena.deinit();
+    const src =
+        \\<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><text id="r">Ref
+        \\ text</text><text>  a  <tspan> b </tspan> c <a>link</a><g>dropped</g><tref xlink:href="#r"/></text><text xml:space="preserve"> x  y </text></svg>
+    ;
+    var err: xml.Error = undefined;
+    const doc = try xml.parse(arena.allocator(), src, &err);
+    var out: std.Io.Writer.Allocating = .init(gpa);
+    defer out.deinit();
+    try serialize(&doc, rootSvg(&doc), .{ .allocator = gpa }, &out.writer);
+    try std.testing.expectEqualStrings(
+        "<svg><text id=\"r\">Ref text</text>" ++
+            "<text>a <tspan>b</tspan> c <tspan>link</tspan><tspan xlink:href=\"#r\">Ref text</tspan></text>" ++
+            "<text xml:space=\"preserve\"> x  y </text></svg>",
+        out.written(),
+    );
 }
