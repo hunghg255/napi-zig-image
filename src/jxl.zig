@@ -25,6 +25,11 @@ const CImage = extern struct {
     primaries_xy: [6]f64,
 };
 
+comptime {
+    // The decoder's thread pool (`nzi_jxl_parallel_runner`).
+    _ = @import("jxl_runner.zig");
+}
+
 extern fn nzi_jxl_decode(data: [*]const u8, len: usize, out: *CImage, msg: [*]u8, msg_len: usize) c_int;
 
 pub const Error = error{ DecodeFailed, OutOfMemory };

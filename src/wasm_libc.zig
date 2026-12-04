@@ -96,6 +96,16 @@ fn calloc(count: usize, size: usize) callconv(.c) ?[*]u8 {
 fn realloc(old: ?[*]u8, size: usize) callconv(.c) ?[*]u8 {
     const ptr = old orelse return malloc(size);
     const old_size = usableSize(ptr);
+    // In place when the heap's slot of the block holds the new length
+    // (most shrinks: the slots are powers of two). `resize` refuses the
+    // header of an over-aligned block.
+    if (std.math.add(usize, size, header)) |new_len| {
+        const base: [*]align(16) u8 = @alignCast(ptr - header);
+        if (allocator.rawResize(base[0 .. old_size + header], .@"16", new_len, @returnAddress())) {
+            @as(*usize, @ptrCast(base)).* = new_len;
+            return ptr;
+        }
+    } else |_| return null;
     const new = malloc(size) orelse return null;
     @memcpy(new[0..@min(old_size, size)], ptr[0..@min(old_size, size)]);
     free(ptr);

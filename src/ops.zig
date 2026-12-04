@@ -440,10 +440,10 @@ fn blurRun(a: *const BlurArgs) !void {
                 defer gpa.free(fa);
                 const fb = try gpa.alloc(f32, n_samples);
                 defer gpa.free(fb);
-                for (src, fa) |v, *d| d.* = toF32(v);
+                samplesToF32(T, src, fa);
                 separable(f32, f32, n, fa, fb, width, height, kernel, .row);
                 separable(f32, f32, n, fb, fa, width, height, kernel, .column);
-                for (fa, dst) |v, *d| d.* = roundCast(T, v);
+                f32ToSamples(T, fa, dst);
             } else {
                 const tmp = try gpa.alloc(T, n_samples);
                 defer gpa.free(tmp);
@@ -461,6 +461,36 @@ fn blurRun(a: *const BlurArgs) !void {
             }
         },
     }
+}
+
+/// `d[i] = toF32(s[i])`, a vector at a time.
+fn samplesToF32(comptime T: type, s: []const T, d: []f32) void {
+    const L = 16;
+    var i: usize = 0;
+    if (T != f32) while (i + L <= s.len) : (i += L) {
+        d[i..][0..L].* = simd.toF32(L, T, s[i..][0..L].*);
+    };
+    for (s[i..], d[i..]) |v, *o| o.* = toF32(v);
+}
+
+/// `d[i] = roundCast(T, s[i])`, a vector at a time: the same rounding
+/// (halves away from zero), saturation and NaN to 0.
+fn f32ToSamples(comptime T: type, s: []const f32, d: []T) void {
+    const L = 16;
+    const V = @Vector(L, f32);
+    var i: usize = 0;
+    if (T != f32) while (i + L <= s.len) : (i += L) {
+        const v: V = s[i..][0..L].*;
+        const t = @trunc(v);
+        const f = v - t;
+        const one: V = @splat(1);
+        const zero: V = @splat(0);
+        var r = t + @select(f32, f >= @as(V, @splat(0.5)), one, zero) - @select(f32, f <= @as(V, @splat(-0.5)), one, zero);
+        r = @select(f32, r == r, r, zero);
+        r = @min(@max(r, zero), @as(V, @splat(@floatFromInt(std.math.maxInt(T)))));
+        d[i..][0..L].* = @as(@Vector(L, T), @intFromFloat(r));
+    };
+    for (s[i..], d[i..]) |v, *o| o.* = roundCast(T, v);
 }
 
 const Pass = enum { row, column };
@@ -613,7 +643,22 @@ pub fn unsharpen(gpa: std.mem.Allocator, src: Image, sigma: f32, threshold: i32)
             const max: i64 = if (T == f32) 1 else std.math.maxInt(T);
             const a = src.samples(T);
             const b = out.samples(T);
-            for (a, b) |c, *d| {
+            var start: usize = 0;
+            if (T != f32) {
+                // The same in i32 lanes (the samples and their differences fit).
+                const L = 16;
+                const I = @Vector(L, i32);
+                const thr: I = @splat(threshold);
+                while (start + L <= a.len) : (start += L) {
+                    const ic: I = @as(@Vector(L, T), a[start..][0..L].*);
+                    const id: I = @as(@Vector(L, T), b[start..][0..L].*);
+                    const diff = ic - id;
+                    const sharp = std.math.clamp(ic + diff, @as(I, @splat(0)), @as(I, @splat(@intCast(max))));
+                    const r = @select(i32, @as(I, @intCast(@abs(diff))) > thr, sharp, ic);
+                    b[start..][0..L].* = @as(@Vector(L, T), @intCast(r));
+                }
+            }
+            for (a[start..], b[start..]) |c, *d| {
                 const ic: i64 = if (T == f32) satCast(i32, c) else c;
                 const id: i64 = if (T == f32) satCast(i32, d.*) else d.*;
                 const diff = ic - id;

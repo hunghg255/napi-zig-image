@@ -134,8 +134,15 @@ pub const Writer = struct {
         return self.list.items.len;
     }
 
-    /// The malloc'd bytes (exactly sized).
+    /// The malloc'd bytes. A block at most 4 KiB too large is handed over
+    /// as it is (`free` does not need the length): shrinking it can mean
+    /// copying the whole output (`realloc` on WebAssembly always copies).
     pub fn finish(self: *Writer) error{OutOfMemory}![]u8 {
+        if (self.list.capacity - self.list.items.len <= 4096) {
+            const out = self.list.items;
+            self.list = .empty;
+            return out;
+        }
         return self.list.toOwnedSlice(alloc);
     }
 };
