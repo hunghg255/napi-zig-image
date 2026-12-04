@@ -100,7 +100,7 @@ pub fn decode(data: []const u8, msg: *Message) util.DecodeError!Image {
     if (data_end >= image_end + mask_length) {
         for (0..height) |y| {
             var x: u32 = 0;
-            for (0..mask_row_bytes) |_| {
+            for (0..@as(usize, @intCast(mask_row_bytes))) |_| {
                 const mask = try d.r.byte();
                 var bit: u4 = 8;
                 while (bit > 0) {

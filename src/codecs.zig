@@ -38,13 +38,17 @@ const malloc_align: usize = blk: {
 /// releases too. Windows has no such call (`_aligned_malloc` needs
 /// `_aligned_free`), so they fail there.
 const has_memalign = @import("builtin").os.tag != .windows;
+// (The standard library does not declare it for WASI.)
+const posix_memalign = if (@import("builtin").os.tag == .wasi) struct {
+    extern "c" fn posix_memalign(memptr: *?*anyopaque, alignment: usize, size: usize) c_int;
+}.posix_memalign else std.c.posix_memalign;
 
 fn mallocAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
     const a = alignment.toByteUnits();
     if (a <= malloc_align) return @ptrCast(std.c.malloc(@max(len, 1)) orelse return null);
     if (!has_memalign) return null;
     var ptr: ?*anyopaque = null;
-    if (std.c.posix_memalign(&ptr, @max(a, @sizeOf(usize)), @max(len, 1)) != 0) return null;
+    if (posix_memalign(&ptr, @max(a, @sizeOf(usize)), @max(len, 1)) != 0) return null;
     return @ptrCast(ptr orelse return null);
 }
 

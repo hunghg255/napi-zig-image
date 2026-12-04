@@ -10,7 +10,10 @@
 const std = @import("std");
 const files = @import("aom_files.zig");
 
-const common_flags: []const []const u8 = &.{ "-fno-sanitize=undefined", "-Wno-everything", "-std=gnu11" };
+const native_flags: []const []const u8 = &.{ "-fno-sanitize=undefined", "-Wno-everything", "-std=gnu11" };
+// WebAssembly: libaom's error handling is setjmp/longjmp, through the
+// exception-handling proposal.
+const wasm_flags: []const []const u8 = native_flags ++ &[_][]const u8{ "-mllvm", "-wasm-enable-sjlj" };
 
 pub fn addLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, nasm_wanted: ?bool) *std.Build.Step.Compile {
     const lib = b.addLibrary(.{
@@ -25,6 +28,7 @@ pub fn addLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     });
     const m = lib.root_module;
     const t = target.result;
+    const common_flags = if (t.cpu.arch.isWasm()) wasm_flags else native_flags;
 
     // --- libaom ---------------------------------------------------------
     // x86-64's RTCD tables reference the NASM functions: without nasm,

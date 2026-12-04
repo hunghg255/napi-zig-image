@@ -188,3 +188,48 @@ transcode.
   this port uses mozjpeg with its default (maximum compression) profile, with
   trellis quantisation. It is slower but its output is about 36% smaller at
   quality 75 and close to sharp's mozjpeg output.
+
+## WebAssembly (`wasm.mjs`)
+
+`bench/wasm.mjs` compares the WebAssembly builds in Node.js: this
+package's `wasm32-wasi-threads` build (`npm run build:wasm`) and upstream's
+`@napi-rs/image-wasm32-wasi@1.16.0` (a dev dependency), with this
+package's native binary for reference. Each row is the median latency of
+one async call at a time (the work runs on a wasm thread of each build's
+pool); the last row is throughput with 4 pipelines in flight.
+
+```sh
+npm run build:wasm
+node --no-warnings bench/wasm.mjs   # BENCH_TIME=ms per measurement (default 2000), BENCH_FILTER=regex
+```
+
+Same machine and caveats as above (4 vCPUs, Node 22.23, `BENCH_TIME=1500`).
+The AVIF input is the PNG fixture encoded by this package (q70, speed 8),
+the WebP input the same at q90.
+
+| Operation | napi-zig-image (wasm) | @napi-rs/image-wasm32-wasi | napi-zig-image (native) |
+| --- | ---: | ---: | ---: |
+| decode PNG | 14.14 ms | **10.16 ms** | 6.74 ms |
+| decode JPEG | 14.16 ms | **8.54 ms** | 5.27 ms |
+| decode WebP | **24.35 ms** | 63.42 ms | 11.33 ms |
+| decode AVIF | **89.63 ms** | 122.25 ms | 28.84 ms |
+| resize Lanczos3 to 256 | **21.78 ms** | 27.12 ms | 4.67 ms |
+| encode PNG | **43.05 ms** | 68.65 ms | 46.61 ms |
+| encode JPEG q90 | **20.31 ms** | 47.62 ms | 7.72 ms |
+| encode WebP q90 | 202.95 ms | 213.53 ms | 66.89 ms |
+| encode AVIF q70 speed 8 | 707.10 ms | 755.96 ms | 210.31 ms |
+| `fromSvg` (Debian logo, 1600x1600) to PNG | 82.07 ms | **65.85 ms** | 49.29 ms |
+| `losslessCompressPng` | 747.90 ms | 777.06 ms | 281.50 ms |
+| throughput: JPEG → resize(256) → WebP q75, 4 in flight | 67.4 ops/s | 63.6 ops/s | 102.7 ops/s |
+
+- The wasm build has SIMD128 on (libwebp, Highway / libjxl, the Zig
+  `@Vector` kernels such as `resize`); upstream's is built without it.
+  libaom, mozjpeg and libdeflate have no wasm SIMD and run their C code.
+- **JPEG decode** is mozjpeg's C IDCT here (its SIMD is x86 / Arm only) and
+  zune-jpeg upstream, which is faster on wasm. **PNG decode** is slower
+  too; the native build is on par with upstream.
+- `losslessCompressPng` (and `pngQuantize`) use one thread per call on
+  wasm (a wasm thread is a JS worker; the pool's threads run the calls);
+  natively they use every core.
+- Binary size: 7.7 MB (2.2 MB gzipped) here against 12.2 MB (4.2 MB
+  gzipped) upstream.

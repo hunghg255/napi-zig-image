@@ -5,7 +5,6 @@ zig-pkg/
 node_modules/
 *.node
 binding.d.ts
-index.mjs
 npm/
 *.wasm
 *.wasm32-wasi*.cjs

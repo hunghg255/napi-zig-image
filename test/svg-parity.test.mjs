@@ -237,7 +237,9 @@ for (const [name, svg] of Object.entries(shapes)) {
 // Text goes through a different font stack (stb_truetype on the system
 // fonts here, fontdb + harfrust upstream): glyph shapes and advances can
 // differ, so only "something is drawn in the same area" is checked.
-test('text renders with system fonts', (t) => {
+// (WebAssembly: there are no system fonts, so no text, as with upstream's
+// wasm build.)
+test('text renders with system fonts', { skip: zig.__napiBindingTarget !== 'native' && 'no system fonts on WebAssembly' }, (t) => {
   const svg = `<svg ${NS} width="200" height="60"><text x="10" y="40" font-family="sans-serif" font-size="30">Hello SVG</text></svg>`
   const want = outcome(upstream, svg)
   const got = outcome(zig, svg)

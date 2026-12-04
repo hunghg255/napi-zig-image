@@ -4,15 +4,26 @@
   "description": "Image processing for Node.js written in Zig: a port of @napi-rs/image (PNG, JPEG, WebP, transforms) built with napi-zig",
   "main": "index.js",
   "types": "index.d.ts",
+  "browser": "browser.mjs",
   "exports": {
     ".": {
-      "import": {
-        "types": "./index.d.mts",
-        "default": "./index.mjs"
+      "node": {
+        "import": {
+          "types": "./index.d.mts",
+          "default": "./index.mjs"
+        },
+        "default": {
+          "types": "./index.d.ts",
+          "default": "./index.js"
+        }
       },
-      "require": {
-        "types": "./index.d.ts",
-        "default": "./index.js"
+      "browser": {
+        "types": "./browser.d.mts",
+        "default": "./browser.mjs"
+      },
+      "types": {
+        "import": "./browser.d.mts",
+        "default": "./index.d.ts"
       },
       "default": "./index.js"
     },
@@ -22,7 +33,9 @@
     "index.js",
     "index.d.ts",
     "index.mjs",
-    "index.d.mts"
+    "index.d.mts",
+    "browser.mjs",
+    "browser.d.mts"
   ],
   "napi": {
     "name": "napi-zig-image",
@@ -34,23 +47,31 @@
       "darwin-x64",
       "darwin-arm64",
       "win32-x64",
-      "win32-arm64"
+      "win32-arm64",
+      "wasm32-wasi-threads"
     ],
     "dts": "binding.d.ts"
   },
   "scripts": {
     "build": "napi-zig build",
     "build:debug": "napi-zig build --debug",
-    "build:all": "napi-zig build --all",
+    "build:all": "node scripts/with-wasm-zig.mjs napi-zig build --all",
+    "build:wasm": "node scripts/with-wasm-zig.mjs napi-zig build --target wasm32-wasi-threads",
     "artifacts": "napi-zig artifacts",
     "version": "napi-zig version",
     "test": "node --test \"test/*.test.mjs\"",
+    "test:wasm": "node scripts/test-wasm.mjs",
+    "test:browser": "node --test test/browser/run.mjs",
     "test:zig": "zig build test",
     "bench": "node bench/bench.mjs && node bench/micro.mjs"
   },
   "devDependencies": {
+    "@emnapi/core": "^1.11.3",
+    "@emnapi/runtime": "^1.11.3",
+    "@emnapi/wasi-threads": "^1.2.3",
     "@hunghg255/napi-zig-cli": "1.22.0",
     "@napi-rs/image": "^1.16.0",
+    "@napi-rs/image-wasm32-wasi": "^1.16.0",
     "blurhash": "^2.0.5",
     "rxjs": "^7.8.2",
     "sharp": "^0.35.6"

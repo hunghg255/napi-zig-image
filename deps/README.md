@@ -58,15 +58,17 @@ upstream license file.
   libaom's `rtcd.pl` for x86-64 (SSE2 ... AVX2; AVX-512 off), AArch64
   (Neon, CRC32, DotProd, I8MM; SVE off) and generic C. The file lists of
   `build/aom_files.zig` come from the same CMake builds. High bit depth is
-  on (10/12-bit AVIF decode).
+  on (10/12-bit AVIF decode). On WASI, `aom_config.h` turns `CONFIG_MULTITHREAD`
+  off (marked `napi-zig-image`): wasi-libc has no `pthread_create`.
 - **libavif**: `src/` (the AOM codec glue only), `include/avif/`, and the
   small libyuv subset libavif ships in `third_party/libyuv` (scaling).
   `build/avif.zig` builds it with `AVIF_CODEC_AOM` and without libyuv /
   libsharpyuv, as upstream's `libavif-sys` does.
-- **lunasvg**: `include/` and `source/`. One local addition, marked
+- **lunasvg**: `include/` and `source/`. Local changes, marked
   `napi-zig-image`: `Document::fillBoundingBox()` (the content's bounding
   box without strokes, which usvg uses for the size of a percentage-sized
-  root without a `viewBox`).
+  root without a `viewBox`), and `Document::loadFromFile()` returns null on
+  WASI (its libc++ has no file streams; nothing calls it).
 - **plutovg**: `include/` and `source/` (with its bundled stb_truetype /
   stb_image). Local changes, marked `napi-zig-image`: gradient stops are
   interpolated as straight (non-premultiplied) colors, as SVG and resvg do
@@ -85,8 +87,8 @@ upstream license file.
   (`JPEGXL_ENABLE_TRANSCODE_JPEG=0`, `JPEGXL_ENABLE_BOXES=0`), so brotli is
   not needed. `config/jxl/` replaces the CMake-generated `jxl_export.h`,
   `jxl_cms_export.h` and `version.h`.
-- **Highway**: `hwy/` headers (without the PPC, RISC-V and WASM ops and the
-  tests) and the five runtime sources libjxl links (`abort`, `targets`,
+- **Highway**: `hwy/` headers (without the PPC, RISC-V and 256-bit WASM ops
+  and the tests; `wasm_128-inl.h` is there for the WebAssembly build) and the five runtime sources libjxl links (`abort`, `targets`,
   `per_target`, `print`, `aligned_allocator`). On x86-64, libjxl's SIMD
   code is compiled for SSE2, SSE4 and AVX2 and picked at run time
   (AVX-512 and SSSE3 off, to keep the size down); on AArch64 the static

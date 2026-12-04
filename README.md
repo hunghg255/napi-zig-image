@@ -46,7 +46,7 @@ phase 2: AVIF and the image-rs formats; phase 3: SVG).
 | `overlay()`, `composite()` (25 blend modes, gravity, tiling) | yes |
 | `losslessCompressPng()`, `compressJpeg()`, `pngQuantize()` | oxipng port (`src/oxipng.zig`), mozjpeg, upstream's quantizer port (`src/quantize.zig`) |
 | Async (`Promise`) and `*Sync` variants, `AbortSignal` | yes |
-| Prebuilt targets | linux x64/arm64 (gnu, musl), darwin x64/arm64, win32 x64/arm64 |
+| Prebuilt targets | linux x64/arm64 (gnu, musl), darwin x64/arm64, win32 x64/arm64, and WebAssembly (`wasm32-wasi-threads`: Node.js, Bun, Deno, browsers; see [WebAssembly](#webassembly)) |
 
 ## TODO
 
@@ -54,7 +54,6 @@ Each of these exists in the API and throws or rejects with a clear
 "not implemented yet" error.
 
 - [ ] TIFF with JPEG or CCITT Group 4 compression (upstream: zune-jpeg / fax34)
-- [ ] the wasm (`wasm32-wasi`) build and the `__napiBindingTarget` export
 
 
 ## Differences from @napi-rs/image
@@ -182,6 +181,79 @@ a set of drawings with the metric above.
   edge pixels are not byte-identical; PNGs of the same SVG are therefore
   not byte-identical either.
 
+## WebAssembly
+
+The `napi-zig-image-wasm32-wasi-threads` package is the whole library built
+for WebAssembly with threads (shared memory and wasi-threads, like
+upstream's `wasm32-wasip1-threads` build), run by
+[emnapi](https://github.com/toyobayashi/emnapi).
+
+- **Node.js, Bun, Deno**: `index.js` loads it where no native binary fits
+  (or first, with `NAPI_ZIG_IMAGE_FORCE_WASI=1`, or upstream's
+  `NAPI_RS_FORCE_WASI`; `=error` loads nothing else). `__napiBindingTarget`
+  says which build loaded: `'native'` or `'wasm32-wasi'` (upstream's name
+  for its threaded build).
+- **Browsers**: `import { Transformer } from 'napi-zig-image'` resolves to
+  `browser.mjs` (the `"browser"` condition), which instantiates the wasm
+  package on import. As upstream's, it needs a cross-origin isolated page
+  (`Cross-Origin-Opener-Policy: same-origin`,
+  `Cross-Origin-Embedder-Policy: require-corp`), is best imported in a
+  module Worker (the async methods run on wasm threads, which the page's
+  main thread may not wait for), and needs a `Buffer` polyfill on
+  `globalThis` before it is imported (the encoders return `Buffer`s). The
+  `.wasm` and the thread worker are found with `new URL(...,
+  import.meta.url)` (Vite and webpack copy them); for esbuild and Rollup,
+  `napi-zig-image/wasm32-wasi-threads/load`, `/wasm` and `/worker` are
+  there (see napi-zig's WebAssembly guide).
+
+What works: every codec and operation of the native build (PNG, JPEG,
+WebP, AVIF, JPEG XL, TIFF, BMP, ICO, PNM, DDS, HDR, TGA, SVG, the
+optimizers, every pixel operation), synchronously and asynchronously, with
+byte for byte the same output as the native build (AVIF too, at the same
+thread count; `npm run test:wasm` runs the whole suite, 307 tests pass).
+The differences:
+
+- **HEIC** fails with upstream's message ("only supported on macOS and
+  Windows"), as in upstream's wasm build: there is no OS codec.
+- **SVG text** is not drawn: there are no system fonts (upstream's wasm
+  build finds none either). `<image>` elements with a file path are
+  skipped: the module is given no directory (upstream's Node.js loader
+  preopens the file system).
+- `resize()` with Lanczos3 can land 1 level apart from the native build:
+  `sin` / `cos` come from wasi-libc (musl) instead of glibc. Upstream's
+  wasm build differs from its native one the same way (and from this one,
+  not at all).
+- `losslessCompressPng()`, `pngQuantize()` and AVIF encoding use one
+  thread per call (a wasm thread is a JS worker); concurrent calls run on
+  the pool (4 threads).
+- `compressJpeg`, `losslessCompressPng` and `pngQuantize` work (upstream
+  skips their tests on wasm).
+
+The module is 7.7 MB (2.2 MB gzipped; upstream's is 12.2 MB). It is built
+with SIMD128 (libwebp, Highway / libjxl and the Zig `@Vector` kernels) and
+the exception-handling proposal (setjmp / longjmp in libjpeg, libaom and
+FreeType's rasterizer), which every engine with wasm threads supports
+(Node.js 22+, this package's minimum; Chrome 95+, Firefox 100+, Safari 16.4+); its memory grows
+up to 4 GiB. Speed is about 2-4x below the native build, and on par with
+or faster than upstream's wasm build except for PNG and JPEG decoding
+(`bench/README.md`).
+
+How it is built, and the napi-zig 1.22 / Zig 0.17.1 problems worked around:
+
+- napi-zig links no libc into a threaded wasm module, and Zig 0.17.1
+  cannot build its own for one: `lib/c/malloc.zig` uses
+  `std.heap.WasmAllocator`, a compile error without `single_threaded`.
+  `npm run build:wasm` (`scripts/with-wasm-zig.mjs`) builds with
+  `ZIG_LIB_DIR` on a copy of Zig's lib directory (symbolic links) whose
+  `malloc.zig` compiles; `src/wasm_libc.zig` replaces libc's weak
+  allocator symbols with thread-safe ones over napi-zig's heap.
+- napi-zig turns an export named `__napi_binding_target` into
+  `_NapiBindingTarget` (a leading `__` becomes `_`), so `index.js` and
+  `browser.mjs` add `__napiBindingTarget` themselves.
+- napi-zig's browser WASI answers `fd_prestat_get` with `ENOSYS`, which
+  makes wasi-libc's start-up scan of preopened directories exit with code
+  71; `src/c/wasm_preopens.c` keeps that scan out of the link.
+
 ## Building
 
 Requirements: Zig 0.17.1, Node.js >= 22, and `nasm` on x86-64 for mozjpeg's
@@ -191,7 +263,10 @@ and libaom's SIMD (without it the build falls back to the C code paths).
 npm ci
 npm run build        # host build (native CPU) -> napi-zig-image.<target>.node
 npm run build:all    # every prebuilt target (cross-compiled with Zig's C compiler)
+npm run build:wasm   # the WebAssembly build only (wasm32-wasi-threads)
 npm test             # node:test suites in test/
+npm run test:wasm    # the same suites against the WebAssembly build
+npm run test:browser # the WebAssembly build in Chromium (needs playwright)
 npm run test:zig     # Zig unit tests (zig build test)
 npm run bench        # see bench/README.md
 ```
@@ -220,6 +295,12 @@ library dependency.
 - `test/transformer-svg.test.mjs`: upstream's `transformer-svg.spec.mjs`.
 - `test/svg-parity.test.mjs`: `fromSvg()` compared with `@napi-rs/image`
   (sizes, errors, backgrounds, and rendering with a pixel metric).
+- `test/browser/`: the WebAssembly build in a module worker of a
+  cross-origin isolated page in Chromium (Playwright): resize and encode.
+
+`npm run test:wasm` runs the suites with `NAPI_ZIG_IMAGE_FORCE_WASI=error`
+(the WebAssembly build only; `@napi-rs/image`, the reference, stays native):
+307 pass, 22 skipped (the 21 skipped natively on Linux, plus SVG text).
 
 ## License
 

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict'
 import os from 'node:os'
 
 import * as upstream from '@napi-rs/image'
-import { JsColorType, Transformer } from '../index.mjs'
+import { JsColorType, Transformer, __napiBindingTarget } from '../index.mjs'
 import { fixture, PNG } from './helpers.mjs'
 
 // 8-bit fixture: `sips -s format heic un-optimized.png --out un-optimized.heic` (1024x681).
@@ -29,8 +29,10 @@ const t = {
 }
 
 const hasHeic = typeof Transformer.prototype.heicSync === 'function'
-const isMac = os.platform() === 'darwin'
-const isWindows = os.platform() === 'win32'
+// The WebAssembly build has no OS codec on any host (as upstream's).
+const isWasm = __napiBindingTarget !== 'native'
+const isMac = !isWasm && os.platform() === 'darwin'
+const isWindows = !isWasm && os.platform() === 'win32'
 
 // Does this host have the OS HEIC codec? macOS always does; Windows needs
 // the Store HEVC/HEIF extensions (absent on Server / CI runners).
@@ -316,7 +318,8 @@ const outcome = async (f) => {
   }
 }
 
-(isX64Mac ? skip : test)('HEIC errors and results match @napi-rs/image on this host', async () => {
+// (The WebAssembly build is compared on Linux only: elsewhere upstream's native binding has the OS codec.)
+(isX64Mac || (isWasm && os.platform() !== 'linux') ? skip : test)('HEIC errors and results match @napi-rs/image on this host', async () => {
   const cases = [
     ['metadata', (T) => new T(HEIC).metadata()],
     ['metadata 10-bit', (T) => new T(HEIC_10BIT).metadata()],

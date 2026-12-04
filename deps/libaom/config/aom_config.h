@@ -92,7 +92,12 @@
 #define CONFIG_LIBYUV 0
 #define CONFIG_MAX_DECODE_PROFILE 2
 #define CONFIG_MISMATCH_DEBUG 0
+#if defined(__wasi__)
+/* napi-zig-image: WASI's libc has no pthread_create (wasm threads are the host's). */
+#define CONFIG_MULTITHREAD 0
+#else
 #define CONFIG_MULTITHREAD 1
+#endif
 #define CONFIG_NN_V2 0
 #define CONFIG_NORMAL_TILE_MODE 0
 #define CONFIG_OPTICAL_FLOW_API 0
