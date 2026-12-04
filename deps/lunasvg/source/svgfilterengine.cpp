@@ -1018,8 +1018,25 @@ LightSource transformLightSource(LightSource light, const IntRect& region, const
 
 // --- the filter -----------------------------------------------------------------------
 
-// feImage: elements being drawn by an feImage, against recursion.
-thread_local std::vector<const SVGElement*> feImageStack;
+// feImage: elements being drawn by an feImage, against recursion. A list of
+// stack frames, so that the thread_local needs no destructor (WASI has no
+// __cxa_thread_atexit).
+struct FeImageFrame {
+    const SVGElement* element;
+    const FeImageFrame* parent;
+};
+
+thread_local const FeImageFrame* feImageStack = nullptr;
+
+static bool feImageActive(const SVGElement* element)
+{
+    for(auto frame = feImageStack; frame; frame = frame->parent) {
+        if(frame->element == element)
+            return true;
+    }
+
+    return false;
+}
 
 Image renderImage(const FilterPrimitive& fe, const IntRect& region, const IntRect& subregion, const Transform& ts)
 {
@@ -1028,11 +1045,12 @@ Image renderImage(const FilterPrimitive& fe, const IntRect& region, const IntRec
     Transform transform(scale.sx, 0, 0, scale.sy, subregion.x, subregion.y);
     auto canvas = Canvas::create(0, 0, region.w, region.h);
     if(fe.imageElement) {
-        if(std::find(feImageStack.begin(), feImageStack.end(), fe.imageElement) == feImageStack.end()) {
-            feImageStack.push_back(fe.imageElement);
+        if(!feImageActive(fe.imageElement)) {
+            FeImageFrame frame{fe.imageElement, feImageStack};
+            feImageStack = &frame;
             SVGRenderState state(nullptr, nullptr, transform, SVGRenderMode::Painting, canvas);
             fe.imageElement->render(state);
-            feImageStack.pop_back();
+            feImageStack = frame.parent;
         }
     } else if(fe.svg) {
         SVGPreserveAspectRatio aspect(PropertyID::PreserveAspectRatio);
