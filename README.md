@@ -34,7 +34,7 @@ phase 2: AVIF and the image-rs formats; phase 3: SVG).
 | Encode and decode AVIF (`avif(AvifConfig)`) | libavif + libaom (encoder and decoder) |
 | Decode JPEG XL (first frame, upright, converted to sRGB; PQ / HLG tone mapped as upstream's `jxl_hdr.rs`) | libjxl 0.13 decoder + skcms; HDR tone mapping ported to Zig (`src/jxl_hdr.zig`) |
 | Encode and decode HEIC (`heic(HeicConfig)`), macOS and Windows only | the OS codec: ImageIO / CoreGraphics on macOS, WIC on Windows (`src/heic*.zig`); other platforms fail with upstream's message |
-| Decode TIFF (strips, tiles, planar; none / LZW / PackBits / Deflate; predictors; gray 1/8/16, RGB(A) 8/16/32F, CMYK) | Zig port of the `tiff` crate (`src/formats/tiff.zig`) |
+| Decode TIFF (strips, tiles, planar; none / LZW / PackBits / Deflate / JPEG / CCITT Group 4; predictors; gray 1/8/16, RGB(A) 8/16/32F, CMYK) | Zig port of the `tiff` crate (`src/formats/tiff.zig`); JPEG strips and tiles through mozjpeg, Group 4 through a Zig port of the fax crate (`src/formats/fax.zig`) |
 | Decode BMP (1-32 bits, bitfields, RLE4/8), ICO (PNG and BMP entries), PNM (P1-P7), DDS (DXT1/3/5), Radiance HDR | Zig ports of image-rs' codecs (`src/formats/`) |
 | Encode BMP, ICO, TIFF, PNM (PAM), TGA (`bmp()`, `ico()`, `tiff()`, `pnm()`, `tga()`) | Zig, byte-identical to upstream (ICO: same header, see below) |
 | `Transformer.fromSvg(input, background)` (SVG and svgz) | lunasvg + plutovg, behind a Zig port of usvg's parsing and size rules (see [SVG](#svg)) |
@@ -53,7 +53,7 @@ phase 2: AVIF and the image-rs formats; phase 3: SVG).
 Each of these exists in the API and throws or rejects with a clear
 "not implemented yet" error.
 
-- [ ] TIFF with JPEG or CCITT Group 4 compression (upstream: zune-jpeg / fax34)
+Nothing at the moment: every feature of the API is ported.
 
 
 ## Differences from @napi-rs/image
@@ -82,8 +82,15 @@ Each of these exists in the API and throws or rejects with a clear
   and the decoded pixels are the same.
 - **Formats upstream does not decode** (GIF, OpenEXR, Farbfeld, QOI, and
   TGA, which image-rs never detects) fail with upstream's message, and
-  `farbfeld()` fails as upstream's does. TIFF with JPEG or Group 4
-  compression fails as an unsupported compression (upstream decodes it).
+  `farbfeld()` fails as upstream's does.
+- **TIFF with JPEG compression** is decoded with mozjpeg (upstream:
+  zune-jpeg), so the pixels can differ by a level or so. As upstream, only
+  "new-style" JPEG (compression 7, with or without `JPEGTables`) is read,
+  without color conversion: RGB and gray files decode, YCbCr ones (libtiff's
+  default) fail with upstream's `Unknown(24)` color type error, and
+  old-style JPEG (6) fails as an unsupported compression. CCITT Group 4 is
+  bit-exact; Modified Huffman (2) and Group 3 (3) fail as upstream's do, and
+  FillOrder is ignored as upstream ignores it.
 - **JPEG XL** is decoded with libjxl and skcms (upstream: jxl-rs and
   moxcms). Lossless sRGB, PQ / HLG (non-XYB) and orientation fixtures match
   upstream exactly; wide-gamut and lossy files are within 1 level. Upstream's
@@ -286,6 +293,9 @@ library dependency.
   against `@napi-rs/image`: pixels, metadata, encoder bytes and the errors
   for truncated and corrupted files (fixtures in `test/fixtures/formats`,
   written by Pillow and ImageMagick).
+- `test/tiff.test.mjs`: TIFF with JPEG and CCITT compression against
+  `@napi-rs/image` (fixtures in `test/fixtures/tiff`, written by libtiff's
+  `tiffcp` and Pillow, plus libtiff's `testfax4.tiff`).
 - `test/jxl.test.mjs`: upstream's `jxl.spec.mjs`, plus every JXL fixture
   compared with `@napi-rs/image`.
 - `test/heic.test.mjs`: upstream's `heic.spec.mjs` with its platform gating
