@@ -272,7 +272,7 @@ The differences:
 - `compressJpeg`, `losslessCompressPng` and `pngQuantize` work (upstream
   skips their tests on wasm).
 
-The module is 7.7 MB (2.2 MB gzipped; upstream's is 12.2 MB). It is built
+The module is 8.6 MB (2.5 MB gzipped; upstream's is 12.2 MB). It is built
 with SIMD128 (libwebp, Highway / libjxl and the Zig `@Vector` kernels) and
 the exception-handling proposal (setjmp / longjmp in libjpeg, libaom and
 FreeType's rasterizer), which every engine with wasm threads supports

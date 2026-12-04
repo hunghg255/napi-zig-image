@@ -15,7 +15,6 @@ export declare const __napiBindingTarget: 'native' | 'wasm32-wasi' | 'wasm32-was
 export declare class Transformer {
   constructor(input: Uint8Array)
   /** Support CSS3 color, e.g. rgba(255, 255, 255, .8) */
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   static fromSvg(input: string | Uint8Array, background?: string | undefined | null): Transformer
   static fromRgbaPixels(input: Uint8Array | Uint8ClampedArray, width: number, height: number): Transformer
   metadata(withExif?: boolean | undefined | null, signal?: AbortSignal | undefined | null): Promise<Metadata>
@@ -149,9 +148,7 @@ export declare class Transformer {
   webpSync(qualityFactor?: number | undefined | null): Buffer
   webpLossless(signal?: AbortSignal | undefined | null): Promise<Buffer>
   webpLosslessSync(): Buffer
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   avif(options?: AvifConfig | undefined | null, signal?: AbortSignal | undefined | null): Promise<Buffer>
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   avifSync(options?: AvifConfig | undefined | null): Buffer
   /**
    * Encode to HEIC via the OS-native HEVC encoder — Apple ImageIO on macOS, the Windows Imaging
@@ -159,7 +156,6 @@ export declare class Transformer {
    * other platforms, and on Windows hosts lacking the OS HEVC/HEIF Store extension. See `HeicConfig`
    * for the per-platform quality, bit-depth, and alpha behavior.
    */
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   heic(options?: HeicConfig | undefined | null, signal?: AbortSignal | undefined | null): Promise<Buffer>
   /**
    * Encode to HEIC via the OS-native HEVC encoder — Apple ImageIO on macOS, the Windows Imaging
@@ -167,7 +163,6 @@ export declare class Transformer {
    * other platforms, and on Windows hosts lacking the OS HEVC/HEIF Store extension. See `HeicConfig`
    * for the per-platform quality, bit-depth, and alpha behavior.
    */
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   heicSync(options?: HeicConfig | undefined | null): Buffer
   png(options?: PngEncodeOptions | undefined | null, signal?: AbortSignal | undefined | null): Promise<Buffer>
   pngSync(options?: PngEncodeOptions | undefined | null): Buffer
@@ -175,29 +170,17 @@ export declare class Transformer {
   jpeg(quality?: number | undefined | null, signal?: AbortSignal | undefined | null): Promise<Buffer>
   /** default `quality` is 90 */
   jpegSync(quality?: number | undefined | null): Buffer
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   bmp(signal?: AbortSignal | undefined | null): Promise<Buffer>
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   bmpSync(): Buffer
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   ico(signal?: AbortSignal | undefined | null): Promise<Buffer>
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   icoSync(): Buffer
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   tiff(signal?: AbortSignal | undefined | null): Promise<Buffer>
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   tiffSync(): Buffer
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   pnm(signal?: AbortSignal | undefined | null): Promise<Buffer>
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   pnmSync(): Buffer
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   tga(signal?: AbortSignal | undefined | null): Promise<Buffer>
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   tgaSync(): Buffer
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   farbfeld(signal?: AbortSignal | undefined | null): Promise<Buffer>
-  /** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
   farbfeldSync(): Buffer
 }
 
@@ -353,10 +336,8 @@ export declare enum CompressionType {
   Best = 2,
 }
 
-/** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
 export declare function compressJpeg(input: Uint8Array, options?: JpegCompressOptions | undefined | null, signal?: AbortSignal | undefined | null): Promise<Buffer>
 
-/** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
 export declare function compressJpegSync(input: Uint8Array, options?: JpegCompressOptions | undefined | null): Buffer
 
 export declare enum FastResizeFilter {
@@ -513,10 +494,8 @@ export declare enum JsColorType {
   Rgba32F = 9,
 }
 
-/** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
 export declare function losslessCompressPng(input: Uint8Array, options?: PNGLosslessOptions | undefined | null, signal?: AbortSignal | undefined | null): Promise<Buffer>
 
-/** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
 export declare function losslessCompressPngSync(input: Buffer, options?: PNGLosslessOptions | undefined | null): Buffer
 
 export interface Metadata {
@@ -590,10 +569,8 @@ export interface PNGLosslessOptions {
   strip?: boolean
 }
 
-/** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
 export declare function pngQuantize(input: Uint8Array, options?: PngQuantOptions | undefined | null, signal?: AbortSignal | undefined | null): Promise<Buffer>
 
-/** Not implemented yet in napi-zig-image: throws (or rejects with) an error. */
 export declare function pngQuantizeSync(input: Uint8Array, options?: PngQuantOptions | undefined | null): Buffer
 
 export interface PngQuantOptions {
