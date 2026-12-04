@@ -233,6 +233,29 @@ fn premultiply(c: color.Color) [4]u8 {
 /// Premultiplied native-endian ARGB32 to straight RGBA8, with tiny-skia's
 /// `demultiply` rounding.
 fn toStraightRgba(data: []u8) void {
+    const pixels = std.mem.bytesAsSlice(u32, data);
+    var start: usize = 0;
+    if (comptime @import("builtin").cpu.arch.endian() == .little) {
+        // Eight pixels at a time while they are all opaque or transparent
+        // (most of a picture): R and B swap places, transparent is zero.
+        const N = 8;
+        const V = @Vector(N, u32);
+        while (start + N <= pixels.len) : (start += N) {
+            const v: V = pixels[start..][0..N].*;
+            const a = v >> @splat(24);
+            // alpha + 1 is 256 or 1 (low byte 0 or 1) only for 255 and 0
+            if (!@reduce(.And, ((a +% @as(V, @splat(1))) & @as(V, @splat(0xff))) <= @as(V, @splat(1)))) {
+                toStraightRgbaScalar(data[start * 4 ..][0 .. N * 4]);
+                continue;
+            }
+            const swapped = (v & @as(V, @splat(0xff00ff00))) | ((v >> @splat(16)) & @as(V, @splat(0xff))) | ((v & @as(V, @splat(0xff))) << @splat(16));
+            pixels[start..][0..N].* = @select(u32, a == @as(V, @splat(0)), @as(V, @splat(0)), swapped);
+        }
+    }
+    toStraightRgbaScalar(data[start * 4 ..]);
+}
+
+fn toStraightRgbaScalar(data: []u8) void {
     for (std.mem.bytesAsSlice(u32, data), 0..) |p, i| {
         const a: u8 = @truncate(p >> 24);
         var r: u8 = @truncate(p >> 16);
@@ -272,6 +295,28 @@ test "RustF32" {
         .{ 1.5e10, "15000000000" }, .{ 0.1, "0.1" },         .{ 3.4028235e38, "340282350000000000000000000000000000000" },
     };
     for (cases) |c| try std.testing.expectEqualStrings(c[1], try std.fmt.bufPrint(&buf, "{f}", .{RustF32{ .v = c[0] }}));
+}
+
+test "toStraightRgba: the vector path gives the scalar results" {
+    var prng = std.Random.DefaultPrng.init(42);
+    const r = prng.random();
+    var a: [4 * 203]u8 align(4) = undefined;
+    for (std.mem.bytesAsSlice(u32, &a), 0..) |*p, i| {
+        // runs of opaque and transparent pixels, with some edges
+        const alpha: u32 = switch ((i / 16) % 4) {
+            0 => 255,
+            1 => 0,
+            2 => if (i % 5 == 0) r.int(u8) else 255,
+            else => r.int(u8),
+        };
+        const c = r.int(u32) & 0xffffff;
+        const ch = [3]u32{ c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff };
+        p.* = alpha << 24 | @min(ch[2], alpha) << 16 | @min(ch[1], alpha) << 8 | @min(ch[0], alpha);
+    }
+    var b = a;
+    toStraightRgba(&a);
+    toStraightRgbaScalar(&b);
+    try std.testing.expectEqualSlices(u8, &b, &a);
 }
 
 test "rasterSize" {

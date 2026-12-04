@@ -3,6 +3,7 @@
 
 #include <assert.h>
 #include <limits.h>
+#include <string.h>
 
 #define COLOR_TABLE_SIZE 1024
 typedef struct {
@@ -91,6 +92,44 @@ static inline uint32_t BYTE_MUL(uint32_t x, uint32_t a)
     x &= 0xff00ff00;
     x |= t;
     return x;
+}
+
+/* napi-zig-image: source-over of 8 pixels at a time, with GCC/Clang vector
+   types (SSE2 / NEON / wasm SIMD128). Each channel is computed as BYTE_MUL
+   does (its two 16-bit halves never carry into each other), and the sum is
+   the same 32-bit addition, so the results are identical. */
+typedef uint32_t pvg_u32x8 __attribute__((vector_size(32)));
+typedef uint16_t pvg_u16x32 __attribute__((vector_size(64)));
+typedef uint8_t pvg_u8x32 __attribute__((vector_size(32)));
+
+static inline pvg_u8x32 pvg_load8(const uint32_t* p)
+{
+    pvg_u8x32 v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+/* BYTE_MUL of each channel by the 16-bit factor of its lane (0..255). */
+static inline pvg_u8x32 pvg_byte_mul8(pvg_u8x32 x, pvg_u16x32 a)
+{
+    pvg_u16x32 t = __builtin_convertvector(x, pvg_u16x32) * a;
+    t = (t + (t >> 8) + 0x80) >> 8;
+    return __builtin_convertvector(t, pvg_u8x32);
+}
+
+/* 255 - alpha of each pixel, in the lanes of its four channels. */
+static inline pvg_u16x32 pvg_inv_alpha8(pvg_u8x32 s)
+{
+    pvg_u8x32 a = __builtin_shufflevector(s, s, 3, 3, 3, 3, 7, 7, 7, 7, 11, 11, 11, 11, 15, 15, 15, 15,
+                                          19, 19, 19, 19, 23, 23, 23, 23, 27, 27, 27, 27, 31, 31, 31, 31);
+    return 255 - __builtin_convertvector(a, pvg_u16x32);
+}
+
+/* dest = s + BYTE_MUL(dest, 255 - alpha(s)) for 8 pixels. */
+static inline void pvg_source_over8(uint32_t* dest, pvg_u8x32 s)
+{
+    pvg_u32x8 r = (pvg_u32x8)s + (pvg_u32x8)pvg_byte_mul8(pvg_load8(dest), pvg_inv_alpha8(s));
+    memcpy(dest, &r, sizeof(r));
 }
 
 #ifdef __SSE2__
@@ -219,10 +258,22 @@ static void fetch_linear_gradient(uint32_t* buffer, const linear_gradient_values
         if(t + inc * length < (float)(INT_MAX >> (FIXPT_BITS + 1)) && t + inc * length > (float)(INT_MIN >> (FIXPT_BITS + 1))) {
             int t_fixed = (int)(t * FIXPT_SIZE);
             int inc_fixed = (int)(inc * FIXPT_SIZE);
-            while(buffer < end) {
-                *buffer = gradient_pixel_fixed(gradient, t_fixed);
-                t_fixed += inc_fixed;
-                ++buffer;
+            if(gradient->spread == PLUTOVG_SPREAD_METHOD_PAD) {
+                /* (gradient_pixel_fixed with the clamp of the pad mode) */
+                const uint32_t* table = gradient->colortable;
+                while(buffer < end) {
+                    int ipos = (t_fixed + (FIXPT_SIZE / 2)) >> FIXPT_BITS;
+                    ipos = ipos < 0 ? 0 : ipos;
+                    ipos = ipos > COLOR_TABLE_SIZE - 1 ? COLOR_TABLE_SIZE - 1 : ipos;
+                    *buffer++ = table[ipos];
+                    t_fixed += inc_fixed;
+                }
+            } else {
+                while(buffer < end) {
+                    *buffer = gradient_pixel_fixed(gradient, t_fixed);
+                    t_fixed += inc_fixed;
+                    ++buffer;
+                }
             }
         } else {
             while(buffer < end) {
@@ -334,7 +385,17 @@ static void composition_solid_source_over(uint32_t* dest, int length, uint32_t c
     if(const_alpha != 255)
         color = BYTE_MUL(color, const_alpha);
     uint32_t ialpha = 255 - plutovg_alpha(color);
-    for(int i = 0; i < length; i++) {
+    int i = 0;
+    if(length >= 8) {
+        pvg_u16x32 ia = (pvg_u16x32){} + (uint16_t)ialpha;
+        pvg_u32x8 c = (pvg_u32x8){} + color;
+        for(; i + 8 <= length; i += 8) {
+            pvg_u32x8 r = c + (pvg_u32x8)pvg_byte_mul8(pvg_load8(dest + i), ia);
+            memcpy(dest + i, &r, sizeof(r));
+        }
+    }
+
+    for(; i < length; i++) {
         dest[i] = color + BYTE_MUL(dest[i], ialpha);
     }
 }
@@ -658,8 +719,11 @@ static void composition_destination(uint32_t* dest, int length, const uint32_t* 
 
 static void composition_source_over(uint32_t* dest, int length, const uint32_t* src, uint32_t const_alpha)
 {
+    int i = 0;
     if(const_alpha == 255) {
-        for(int i = 0; i < length; i++) {
+        for(; i + 8 <= length; i += 8)
+            pvg_source_over8(dest + i, pvg_load8(src + i));
+        for(; i < length; i++) {
             uint32_t s = src[i];
             if(s >= 0xff000000) {
                 dest[i] = s;
@@ -668,7 +732,10 @@ static void composition_source_over(uint32_t* dest, int length, const uint32_t* 
             }
         }
     } else {
-        for(int i = 0; i < length; i++) {
+        pvg_u16x32 ca = (pvg_u16x32){} + (uint16_t)const_alpha;
+        for(; i + 8 <= length; i += 8)
+            pvg_source_over8(dest + i, pvg_byte_mul8(pvg_load8(src + i), ca));
+        for(; i < length; i++) {
             uint32_t s = BYTE_MUL(src[i], const_alpha);
             dest[i] = s + BYTE_MUL(dest[i], plutovg_alpha(~s));
         }

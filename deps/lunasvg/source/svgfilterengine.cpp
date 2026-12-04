@@ -121,13 +121,30 @@ void demultiplyAlpha(Pixmap& pix)
     }
 }
 
+// demultiplyAlpha, the table and multiplyAlpha of one channel `c` of a
+// pixel with alpha `a`: a function of (a, c), tabulated once per direction.
+struct ColorSpaceLut {
+    uint8_t v[256 * 256];
+    explicit ColorSpaceLut(const uint8_t* table)
+    {
+        for(uint32_t a = 0; a < 256; a++) {
+            float af = a / 255.f;
+            for(uint32_t c = 0; c < 256; c++) {
+                v[a * 256 + c] = static_cast<uint8_t>(toU8(table[toU8(c / af + 0.5f)] * af + 0.5f));
+            }
+        }
+    }
+};
+
 void convertColorSpace(Pixmap& pix, bool toLinear)
 {
-    const uint8_t* table = toLinear ? kSrgbToLinear : kLinearToSrgb;
-    demultiplyAlpha(pix);
-    for(auto& p : pix.px)
-        p = pack(table[chR(p)], table[chG(p)], table[chB(p)], chA(p));
-    multiplyAlpha(pix);
+    static const ColorSpaceLut toLinearLut(kSrgbToLinear);
+    static const ColorSpaceLut toSrgbLut(kLinearToSrgb);
+    const uint8_t* lut = toLinear ? toLinearLut.v : toSrgbLut.v;
+    for(auto& p : pix.px) {
+        const uint8_t* row = lut + chA(p) * 256;
+        p = pack(row[chR(p)], row[chG(p)], row[chB(p)], chA(p));
+    }
 }
 
 PixmapRef clonePixmap(const Pixmap& pix) { return std::make_shared<Pixmap>(pix); }
@@ -161,6 +178,8 @@ Image fromPixmap(PixmapRef pix, bool linear)
     return image;
 }
 
+typedef uint32_t U32x8 __attribute__((vector_size(32)));
+
 // Draws `src` onto `dst` at (dx, dy) with a plutovg operator.
 void draw(Pixmap& dst, const Pixmap& src, int dx, int dy, int op)
 {
@@ -170,7 +189,25 @@ void draw(Pixmap& dst, const Pixmap& src, int dx, int dy, int op)
         for(int y = y0; y < y1; y++) {
             const uint32_t* s = &src.px[static_cast<size_t>(y - dy) * src.w + (x0 - dx)];
             uint32_t* d = &dst.px[static_cast<size_t>(y) * dst.w + x0];
-            for(int x = x0; x < x1; x++, s++, d++) {
+            int x = x0;
+            // Eight pixels at a time, the same arithmetic in 32-bit lanes (an
+            // opaque source gives the source, a transparent one the
+            // destination, as the branches below).
+            for(; x + 8 <= x1; x += 8, s += 8, d += 8) {
+                U32x8 sp, dp;
+                std::memcpy(&sp, s, sizeof(sp));
+                std::memcpy(&dp, d, sizeof(dp));
+                U32x8 ia = 255 - (sp >> 24);
+                auto mul = [ia](U32x8 c) { U32x8 t = c * ia + 128; return (t + (t >> 8)) >> 8; };
+                U32x8 r = ((sp >> 16) & 0xff) + mul((dp >> 16) & 0xff);
+                U32x8 g = ((sp >> 8) & 0xff) + mul((dp >> 8) & 0xff);
+                U32x8 b = (sp & 0xff) + mul(dp & 0xff);
+                U32x8 a = (sp >> 24) + mul(dp >> 24);
+                U32x8 out = (a << 24) | (r << 16) | (g << 8) | b;
+                std::memcpy(d, &out, sizeof(out));
+            }
+
+            for(; x < x1; x++, s++, d++) {
                 uint32_t sp = *s;
                 uint32_t sa = chA(sp);
                 if(sa == 255) {
@@ -239,9 +276,10 @@ bool fitToRect(const IntRect& r, const IntRect& bounds, IntRect& out)
 // --- blur -----------------------------------------------------------------------------
 
 // `x += 12582912.0; x -= 12582912.0`: round half to even in f32.
+// (Not folded: lunasvg is compiled without -ffast-math.)
 inline float roundEven(float x)
 {
-    volatile float t = x + 12582912.f;
+    float t = x + 12582912.f;
     return t - 12582912.f;
 }
 
@@ -268,31 +306,115 @@ void createBoxGauss(float sigma, int sizes[5])
     }
 }
 
-// One box pass over `count` pixels spaced `stride` apart, with transparent
-// pixels outside (resvg's box_blur_horz / box_blur_vert).
-void boxLine(const uint32_t* src, uint32_t* dst, int count, size_t stride, int radius)
+// resvg's box_blur_vert / box_blur_horz: running sums with transparent
+// pixels outside, each channel `round_even(sum * (1 / (2r + 1)))`, on
+// vectors of channels. The vertical pass walks rows with one running sum
+// per column; the horizontal pass takes the differences of a row's prefix
+// sums. Both read memory in order, and the sums are exact integers, so
+// every channel is the scalar version's.
+typedef int32_t I32x16 __attribute__((vector_size(64)));
+typedef float F32x16 __attribute__((vector_size(64)));
+typedef uint8_t U8x16 __attribute__((vector_size(16)));
+typedef int32_t I32x4 __attribute__((vector_size(16)));
+typedef uint8_t U8x4 __attribute__((vector_size(4)));
+
+inline U8x16 boxOut(I32x16 sum, float iarr)
 {
-    float iarr = 1.f / (radius + radius + 1);
-    long sr = 0, sg = 0, sb = 0, sa = 0;
-    for(int j = 0; j < std::min(radius, count); j++) {
-        uint32_t p = src[j * stride];
-        sr += chR(p); sg += chG(p); sb += chB(p); sa += chA(p);
+    F32x16 v = __builtin_convertvector(sum, F32x16) * iarr;
+    v = (v + 12582912.f) - 12582912.f;
+    v = v < 255.f ? v : 255.f;
+    return __builtin_convertvector(__builtin_convertvector(v, I32x16), U8x16);
+}
+
+inline uint8_t boxOut1(int32_t sum, float iarr) { return static_cast<uint8_t>(toU8(roundEven(sum * iarr))); }
+
+inline U8x16 load16(const uint8_t* p)
+{
+    U8x16 v;
+    std::memcpy(&v, p, 16);
+    return v;
+}
+
+inline I32x16 loadI32x16(const int32_t* p)
+{
+    I32x16 v;
+    std::memcpy(&v, p, sizeof(v));
+    return v;
+}
+
+void boxVertical(const uint32_t* src, uint32_t* dst, int w, int h, int radius, std::vector<int32_t>& sums)
+{
+    const size_t n = static_cast<size_t>(w) * 4;
+    const float iarr = 1.f / (radius + radius + 1);
+    sums.assign(n, 0);
+    auto row = [&](int y) { return reinterpret_cast<const uint8_t*>(src + static_cast<size_t>(y) * w); };
+    for(int j = 0; j < std::min(radius, h); j++) {
+        const uint8_t* r = row(j);
+        for(size_t k = 0; k < n; k++)
+            sums[k] += r[k];
     }
 
-    for(int i = 0; i < count; i++) {
-        int add = i + radius;
-        if(add < count) {
-            uint32_t p = src[add * stride];
-            sr += chR(p); sg += chG(p); sb += chB(p); sa += chA(p);
+    static const uint8_t zeros[16] = {};
+    for(int i = 0; i < h; i++) {
+        int add = i + radius, sub = i - radius - 1;
+        // (a missing row adds or subtracts nothing)
+        const uint8_t* a = add < h ? row(add) : nullptr;
+        const uint8_t* b = sub >= 0 ? row(sub) : nullptr;
+        uint8_t* out = reinterpret_cast<uint8_t*>(dst + static_cast<size_t>(i) * w);
+        int32_t* sum = sums.data();
+        size_t k = 0;
+        for(; k + 16 <= n; k += 16) {
+            I32x16 v = loadI32x16(sum + k);
+            v += __builtin_convertvector(load16(a ? a + k : zeros), I32x16);
+            v -= __builtin_convertvector(load16(b ? b + k : zeros), I32x16);
+            std::memcpy(sum + k, &v, sizeof(v));
+            U8x16 o = boxOut(v, iarr);
+            std::memcpy(out + k, &o, 16);
         }
 
-        int sub = i - radius - 1;
-        if(sub >= 0) {
-            uint32_t p = src[sub * stride];
-            sr -= chR(p); sg -= chG(p); sb -= chB(p); sa -= chA(p);
+        for(; k < n; k++) {
+            sum[k] += (a ? a[k] : 0) - (b ? b[k] : 0);
+            out[k] = boxOut1(sum[k], iarr);
+        }
+    }
+}
+
+// out[i] = S[min(i + r, w - 1)] - S[i - r - 1] for the prefix sums S of a
+// row (S[-1] = 0): with the sums stored r + 1 places to the right, after
+// zeros, and the last one repeated r times, out[i] = P[i + 2r + 1] - P[i].
+void boxHorizontal(const uint32_t* src, uint32_t* dst, int w, int h, int radius, std::vector<int32_t>& prefix)
+{
+    const float iarr = 1.f / (radius + radius + 1);
+    const size_t pad = static_cast<size_t>(radius) + 1;
+    const size_t len = static_cast<size_t>(w) + 2 * pad;
+    prefix.assign(len * 4, 0);
+    const size_t span = static_cast<size_t>(radius) * 2 + 1;
+    for(int y = 0; y < h; y++) {
+        const uint8_t* s = reinterpret_cast<const uint8_t*>(src + static_cast<size_t>(y) * w);
+        uint8_t* out = reinterpret_cast<uint8_t*>(dst + static_cast<size_t>(y) * w);
+        int32_t* P = prefix.data();
+        I32x4 c = {};
+        for(int x = 0; x < w; x++) {
+            U8x4 px;
+            std::memcpy(&px, s + x * 4, 4);
+            c += __builtin_convertvector(px, I32x4);
+            std::memcpy(P + (pad + x) * 4, &c, sizeof(c));
         }
 
-        dst[i * stride] = pack(toU8(roundEven(sr * iarr)), toU8(roundEven(sg * iarr)), toU8(roundEven(sb * iarr)), toU8(roundEven(sa * iarr)));
+        for(size_t x = pad + w; x < len; x++) {
+            std::memcpy(P + x * 4, &c, sizeof(c));
+        }
+
+        const size_t n = static_cast<size_t>(w) * 4;
+        size_t k = 0;
+        for(; k + 16 <= n; k += 16) {
+            I32x16 v = loadI32x16(P + k + span * 4) - loadI32x16(P + k);
+            U8x16 o = boxOut(v, iarr);
+            std::memcpy(out + k, &o, 16);
+        }
+
+        for(; k < n; k++)
+            out[k] = boxOut1(P[k + span * 4] - P[k], iarr);
     }
 }
 
@@ -302,6 +424,8 @@ void boxBlur(double sigmaX, double sigmaY, Pixmap& pix)
     createBoxGauss(static_cast<float>(sigmaX), boxesH);
     createBoxGauss(static_cast<float>(sigmaY), boxesV);
     std::vector<uint32_t> back(pix.px.size());
+    std::vector<int32_t> sums;
+    std::vector<int32_t> prefix;
     const int w = pix.w, h = pix.h;
     for(int step = 0; step < 5; step++) {
         int rh = (boxesH[step] - 1) / 2;
@@ -310,18 +434,14 @@ void boxBlur(double sigmaX, double sigmaY, Pixmap& pix)
         if(rv == 0) {
             back = pix.px;
         } else {
-            for(int x = 0; x < w; x++) {
-                boxLine(&pix.px[x], &back[x], h, w, rv);
-            }
+            boxVertical(pix.px.data(), back.data(), w, h, rv, sums);
         }
 
         // horizontal: back -> front
         if(rh == 0) {
             pix.px = back;
         } else {
-            for(int y = 0; y < h; y++) {
-                boxLine(&back[static_cast<size_t>(y) * w], &pix.px[static_cast<size_t>(y) * w], w, 1, rh);
-            }
+            boxHorizontal(back.data(), pix.px.data(), w, h, rh, prefix);
         }
     }
 }
@@ -342,28 +462,47 @@ void iirBlur(double sigmaX, double sigmaY, Pixmap& pix)
         for(size_t i = 0; i < buf.size(); i++)
             buf[i] = ((pix.px[i] >> shift) & 0xff) / 255.0;
         double lambdaX = 1.0, dnuX = 1.0, lambdaY = 1.0, dnuY = 1.0;
-        if(sigmaX > 0.0) {
+        if(sigmaX > 0.0 && w > 0) {
             iirCoefficients(sigmaX, steps, lambdaX, dnuX);
-            for(size_t y = 0; y < h; y++) {
-                double* row = &buf[y * w];
+            // Eight rows at a time, so that their (serial) recurrences overlap;
+            // each row sees the same operations in the same order.
+            const size_t block = 8;
+            for(size_t y0 = 0; y0 < h; y0 += block) {
+                const size_t n = std::min(block, h - y0);
+                double* rows = &buf[y0 * w];
                 for(int s = 0; s < steps; s++) {
-                    for(size_t x = 1; x < w; x++)
-                        row[x] += dnuX * row[x - 1];
+                    for(size_t x = 1; x < w; x++) {
+                        for(size_t r = 0; r < n; r++) {
+                            rows[r * w + x] += dnuX * rows[r * w + x - 1];
+                        }
+                    }
+
                     for(size_t x = w - 1; x > 0; x--) {
-                        row[x - 1] += dnuX * row[x];
+                        for(size_t r = 0; r < n; r++) {
+                            rows[r * w + x - 1] += dnuX * rows[r * w + x];
+                        }
                     }
                 }
             }
         }
 
-        if(sigmaY > 0.0) {
+        if(sigmaY > 0.0 && h > 0) {
+            // Row by row, all columns at once: each column sees the same
+            // operations in the same order as one column at a time.
             iirCoefficients(sigmaY, steps, lambdaY, dnuY);
-            for(size_t x = 0; x < w; x++) {
-                for(int s = 0; s < steps; s++) {
-                    for(size_t y = w; y < buf.size(); y += w)
-                        buf[x + y] += dnuY * buf[x + y - w];
-                    for(size_t y = buf.size() - w; y > 0; y -= w) {
-                        buf[x + y - w] += dnuY * buf[x + y];
+            for(int s = 0; s < steps; s++) {
+                for(size_t y = 1; y < h; y++) {
+                    double* row = &buf[y * w];
+                    const double* prev = row - w;
+                    for(size_t x = 0; x < w; x++)
+                        row[x] += dnuY * prev[x];
+                }
+
+                for(size_t y = h - 1; y > 0; y--) {
+                    double* prev = &buf[(y - 1) * w];
+                    const double* row = prev + w;
+                    for(size_t x = 0; x < w; x++) {
+                        prev[x] += dnuY * row[x];
                     }
                 }
             }
