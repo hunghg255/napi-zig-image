@@ -79,7 +79,21 @@ upstream license file.
   `font-kerning`, `font-variation-settings`, `font-optical-sizing`,
   `text-decoration`, `paint-order`, `kerning`, `startOffset`), the CSS
   `font` shorthand, usvg's named font sizes (`small`, `larger`, ...) and a
-  `Path` constructor that adopts a plutovg path are added.
+  `Path` constructor that adopts a plutovg path are added. Filters:
+  `svgfilterelement.{h,cpp}` (usvg's filter resolution: regions,
+  `primitiveUnits`, inputs, `color-interpolation-filters`, the CSS filter
+  functions) and `svgfilterengine.cpp` (resvg's rendering of every `fe*`
+  primitive on premultiplied plutovg surfaces, in a layer with the
+  rotation removed, as resvg does) are new; `mix-blend-mode`, `isolation`,
+  `image-rendering`, `transform-origin`, `context-fill` / `context-stroke`
+  and usvg's ellipse radii rules are added; `<image>` and `feImage` also
+  load WebP (libwebp) and SVG (a nested document, normalized by
+  `src/svg.zig` as the main one); the bounding boxes are tight (curve
+  extrema, as tiny-skia computes them), and masks and clip paths cover the
+  whole layer, which a filter region can make larger than the element.
+  lunasvg and plutovg are compiled with `-ffp-contract=off`: Rust never
+  fuses a multiply and an add, and a fused one moves filter regions by a
+  pixel.
 - **HarfBuzz**: `src/hb-nzi.cc`, its amalgamation (`harfbuzz.cc`) without
   the platform and library backends (CoreText, DirectWrite, FreeType, GLib,
   Graphite, GDI, Uniscribe, WebAssembly), and the files of `src/` it
@@ -98,7 +112,11 @@ upstream license file.
   (`plutovg-blend.c`; upstream plutovg interpolates premultiplied colors,
   which darkens gradients between stops of different opacity), and
   ellipses and rounded rectangles start at the point SVG says
-  (`plutovg-path.c`), so that dash patterns line up with resvg's, and the
+  (`plutovg-path.c`), so that dash patterns line up with resvg's, the
+  separable and non-separable blend modes are added as operators, and
+  textures can be sampled bilinearly or bicubically as tiny-skia does
+  (`PLUTOVG_TEXTURE_TYPE_PLAIN_BILINEAR` / `_BICUBIC`, used for images and
+  filter layers), and the
   font and glyph caches are locked with a pthread mutex on POSIX
   (`plutovg-font.c`; upstream only locks on Windows or with C11
   `threads.h`). (Its font code is no longer used: SVG text goes through

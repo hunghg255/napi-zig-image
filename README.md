@@ -171,35 +171,41 @@ below 1%, *near* below 5%):
 
 | Corpus | renderer | match | close | near | differs | errors |
 | --- | --- | --- | --- | --- | --- | --- |
-| resvg's test suite (1817 files) | napi-zig-image | 1207 | 94 | 56 | 441 | 19 (same as upstream) |
+| resvg's test suite (1817 files) | napi-zig-image | 1643 | 88 | 20 | 47 | 19 (same as upstream) |
 | | sharp (librsvg) | 999 | 137 | 365 | 297 | 19 |
-| same, without `filters/` and `text/` (1001) | napi-zig-image | 790 | 43 | 28 | 128 | 12 |
+| same, without `filters/` and `text/` (1001) | napi-zig-image | 885 | 41 | 17 | 46 | 12 |
 | | sharp (librsvg) | 799 | 29 | 40 | 121 | 12 |
-| `text/` only (398) | napi-zig-image | 345 | 47 | 3 | 3 | 0 |
-| same, with resvg's test fonts on both sides | napi-zig-image | 342 | 46 | 4 | 6 | 0 |
-| real-world icons and logos (995: gilbarbara/logos, Bootstrap Icons) | napi-zig-image | 979 | 6 | 6 | 4 | 0 |
+| `filters/` only (418) | napi-zig-image | 411 | 0 | 0 | 0 | 7 |
+| `text/` only (398) | napi-zig-image | 347 | 47 | 3 | 1 | 0 |
+| same, with resvg's test fonts on both sides | napi-zig-image | 344 | 46 | 4 | 4 | 0 |
+| real-world icons and logos (995: gilbarbara/logos, Bootstrap Icons) | napi-zig-image | 993 | 2 | 0 | 0 | 0 |
 | | sharp (librsvg) | 978 | 16 | 1 | 0 | 0 |
 
 The errors are files upstream itself fails on (crashes or hangs in
 recursive references, `feMorphology`) or rejects (invalid size, not UTF-8).
 Both renderers used this machine's fonts (a Linux VM with DejaVu,
-Liberation, FreeFont, Noto Color Emoji and others); the last row points `FONTCONFIG_FILE` at a
+Liberation, FreeFont, Noto Color Emoji and others); the "test fonts" row points `FONTCONFIG_FILE` at a
 configuration with the fonts of resvg's test suite and its aliases (see
-`bench/README.md`), where only colour-font tests and filters on text
-differ. `bench/svg-fidelity.mjs` makes these measurements.
+`bench/README.md`), where only colour-font tests differ. `bench/svg-fidelity.mjs` makes these measurements.
 `test/svg-parity.test.mjs` checks sizes, errors and backgrounds exactly and
 a set of drawings with the metric above.
 
 **Known differences** (where the resvg suite differs most):
 
-- **Filters** (`filter`, `fe*`) are not rendered: the element is drawn
-  without the filter. 310 of the 418 filter tests differ.
-- **`mix-blend-mode`** and **`isolation`** are ignored (normal blending).
-- **`transform-origin`**, `context-fill` / `context-stroke`, percentage
-  ellipse radii, and some invalid-length edge cases.
-- **Images**: `<image>` loads PNG, JPEG and GIF (stb_image), from a data
-  URL or a file path (relative to the working directory, as upstream);
-  WebP and SVG images, which upstream also draws, are skipped.
+- **Filters** follow resvg (every `fe*` primitive, filter regions,
+  `primitiveUnits`, `color-interpolation-filters`, the CSS filter
+  functions), and so do `mix-blend-mode`, `isolation`, `transform-origin`
+  and `context-fill` / `context-stroke`. A large blur costs what it costs
+  upstream (the google-meet logo renders in about 140 ms on both).
+- **Images**: `<image>` and `feImage` load PNG, JPEG, GIF (stb_image),
+  WebP (libwebp) and SVG, from a data URL or a file path (relative to the
+  working directory, as upstream); a nested SVG can only load data URLs,
+  as in upstream.
+- What still differs outside text is a few dozen edge cases: invalid or
+  unusual attribute values (`fr` on radial gradients, invalid
+  `gradientTransform`, some colour syntaxes, `background-color` on the
+  root), `paint-order` with markers, `overflow` on markers, `em` units in
+  dash arrays, and recursive masks and patterns.
 - **Text**: colour glyphs (COLR, SVG, CBDT and sbix emoji fonts) are not
   drawn in colour as upstream draws them (only their plain outlines, if
   any, are filled with the text's paint); `text-rendering: optimizeSpeed` is anti-aliased. Glyph
@@ -241,7 +247,7 @@ What works: every codec and operation of the native build (PNG, JPEG,
 WebP, AVIF, JPEG XL, TIFF, BMP, ICO, PNM, DDS, HDR, TGA, SVG, the
 optimizers, every pixel operation), synchronously and asynchronously, with
 byte for byte the same output as the native build (AVIF too, at the same
-thread count; `npm run test:wasm` runs the whole suite, 307 tests pass).
+thread count; `npm run test:wasm` runs the whole suite, 329 tests pass).
 The differences:
 
 - **HEIC** fails with upstream's message ("only supported on macOS and
@@ -334,7 +340,7 @@ library dependency.
 
 `npm run test:wasm` runs the suites with `NAPI_ZIG_IMAGE_FORCE_WASI=error`
 (the WebAssembly build only; `@napi-rs/image`, the reference, stays native):
-307 pass, 33 skipped (the 21 skipped natively on Linux, plus the 12 SVG
+329 pass, 33 skipped (the 21 skipped natively on Linux, plus the 12 SVG
 text cases).
 
 ## License
