@@ -279,3 +279,27 @@ test "madd matches the scalar formula" {
         }
     }
 }
+
+const is_wasm = builtin.cpu.arch.isWasm();
+
+/// `@round` (halves away from zero). WebAssembly has no such instruction
+/// (`nearest` rounds halves to even) and LLVM calls `roundf` there; a
+/// truncation and two compares give the same value for every input
+/// (`v - @trunc(v)` is exact). Elsewhere `@round` as is.
+pub inline fn round(v: anytype) @TypeOf(v) {
+    if (!is_wasm) return @round(v);
+    const t = @trunc(v);
+    const d = v - t;
+    return if (d >= 0.5) t + 1 else if (d <= -0.5) t - 1 else t;
+}
+
+/// `std.math.clamp(v, lo, hi)` of a float with `lo <= hi`, for a result
+/// that is then converted to an integer. On WebAssembly `@min` / `@max` of
+/// floats are calls to `fminf` / `fmaxf` (the instructions propagate NaN);
+/// these compares give the same value (a NaN `v` gives `hi`, as
+/// `@max(lo, @min(v, hi))` does), up to the sign of a zero.
+pub inline fn clampF(v: anytype, lo: @TypeOf(v), hi: @TypeOf(v)) @TypeOf(v) {
+    if (!is_wasm) return std.math.clamp(v, lo, hi);
+    const m = if (v < hi) v else hi;
+    return if (m > lo) m else lo;
+}

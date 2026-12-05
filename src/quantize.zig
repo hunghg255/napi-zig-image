@@ -453,16 +453,68 @@ const ColorCount = struct {
     true_count: u64,
 };
 
+/// 32-bit WebAssembly has no 64 x 64 -> 128 multiply: LLVM calls
+/// compiler_rt's general `__multi3` for every 128-bit product, which was
+/// a sixth of a quantization there. The products below are mostly of
+/// operands that fit in 64 bits, so they go through `mul64`, which is
+/// inline and uses four native 64-bit multiplies. (Exact either way.)
+const slow_i128_mul = @import("builtin").cpu.arch == .wasm32;
+
+/// a * b exactly, as a 128-bit number.
+inline fn mul64(a: u64, b: u64) u128 {
+    if (!slow_i128_mul) return @as(u128, a) * b;
+    return mul64Limbs(a, b);
+}
+
+inline fn mul64Limbs(a: u64, b: u64) u128 {
+    const a0: u64 = @as(u32, @truncate(a));
+    const a1: u64 = a >> 32;
+    const b0: u64 = @as(u32, @truncate(b));
+    const b1: u64 = b >> 32;
+    const p00 = a0 * b0;
+    const p01 = a0 * b1;
+    const p10 = a1 * b0;
+    const p11 = a1 * b1;
+    // (At most 3 * (2^32 - 1): no overflow.)
+    const mid = (p00 >> 32) + @as(u32, @truncate(p01)) + @as(u32, @truncate(p10));
+    const lo = (mid << 32) | @as(u32, @truncate(p00));
+    const hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    return @as(u128, hi) << 64 | lo;
+}
+
+test mul64Limbs {
+    var rng = std.Random.DefaultPrng.init(1);
+    const r = rng.random();
+    const edge = [_]u64{ 0, 1, 0xffff_ffff, 0x1_0000_0000, std.math.maxInt(u64), std.math.maxInt(u64) - 1 };
+    for (edge) |a| for (edge) |b| try std.testing.expectEqual(@as(u128, a) * b, mul64Limbs(a, b));
+    for (0..10000) |_| {
+        const a = r.int(u64) >> r.int(u6);
+        const b = r.int(u64) >> r.int(u6);
+        try std.testing.expectEqual(@as(u128, a) * b, mul64Limbs(a, b));
+    }
+}
+
+/// a * b, for the products of the median cut (which do not overflow).
+inline fn imul(a: i128, b: i128) i128 {
+    if (slow_i128_mul) {
+        if (std.math.cast(i64, a)) |x| if (std.math.cast(i64, b)) |y| {
+            const m: i128 = @intCast(mul64(@abs(x), @abs(y)));
+            return if ((x < 0) != (y < 0)) -m else m;
+        };
+    }
+    return a * b;
+}
+
 /// a * b as (hi, lo) 128-bit halves (upstream's `widen_mul_u128`).
 inline fn mulWide(a: u128, b: u128) [2]u128 {
-    const a_lo: u128 = @as(u64, @truncate(a));
-    const a_hi: u128 = a >> 64;
-    const b_lo: u128 = @as(u64, @truncate(b));
-    const b_hi: u128 = b >> 64;
-    const ll = a_lo * b_lo;
-    const lh = a_lo * b_hi;
-    const hl = a_hi * b_lo;
-    const hh = a_hi * b_hi;
+    const a_lo: u64 = @truncate(a);
+    const a_hi: u64 = @truncate(a >> 64);
+    const b_lo: u64 = @truncate(b);
+    const b_hi: u64 = @truncate(b >> 64);
+    const ll = mul64(a_lo, b_lo);
+    const lh = mul64(a_lo, b_hi);
+    const hl = mul64(a_hi, b_lo);
+    const hh = mul64(a_hi, b_hi);
     const mid = lh +% hl;
     const mid_carry: u128 = @intFromBool(lh > mid);
     const lo, const c1 = @addWithOverflow(ll, mid << 64);
@@ -482,6 +534,24 @@ fn cmpRatio(a1: i128, b1: i128, a2: i128, b2: i128) std.math.Order {
     return if (s1 < 0) mag.invert() else mag;
 }
 
+/// `v` as an f64, within a few units in the last place: a 64-bit
+/// conversion when the value fits (an instruction, where the 128-bit one
+/// is a compiler_rt call, which LLVM would also make for the values that
+/// fit), else the two 64-bit halves.
+inline fn toF64(v: i128) f64 {
+    if (std.math.cast(i64, v)) |x| return @floatFromInt(x);
+    const hi: i64 = @truncate(v >> 64);
+    const lo: u64 = @truncate(@as(u128, @bitCast(v)));
+    return @as(f64, @floatFromInt(hi)) * 0x1p64 + @as(f64, @floatFromInt(lo));
+}
+
+test toF64 {
+    for ([_]i128{ 0, 1, -1, std.math.maxInt(i64), std.math.minInt(i64), 1 << 64, -(1 << 64), (1 << 100) + 12345, std.math.maxInt(i128), std.math.minInt(i128) + 1 }) |v| {
+        const want: f64 = @floatFromInt(v);
+        try std.testing.expectApproxEqRel(want, toF64(v), 1e-15);
+    }
+}
+
 const Moments = struct {
     n: i128 = 0,
     s: [4]i128 = .{ 0, 0, 0, 0 },
@@ -491,18 +561,25 @@ const Moments = struct {
         m.n += w;
         const c = unpack(e.color);
         const a: i128 = c[3];
-        m.s[0] += w * ((@as(u32, c[0]) * c[3]) / 255);
-        m.s[1] += w * ((@as(u32, c[1]) * c[3]) / 255);
-        m.s[2] += w * ((@as(u32, c[2]) * c[3]) / 255);
-        m.s[3] += w * a;
+        m.s[0] += imul(w, (@as(u32, c[0]) * c[3]) / 255);
+        m.s[1] += imul(w, (@as(u32, c[1]) * c[3]) / 255);
+        m.s[2] += imul(w, (@as(u32, c[2]) * c[3]) / 255);
+        m.s[3] += imul(w, a);
     }
 
     inline fn sub(m: Moments, o: Moments) Moments {
         return .{ .n = m.n - o.n, .s = .{ m.s[0] - o.s[0], m.s[1] - o.s[1], m.s[2] - o.s[2], m.s[3] - o.s[3] } };
     }
 
+    /// `termNum`, approximately.
+    inline fn termApprox(m: Moments) f64 {
+        var f: [4]f64 = undefined;
+        for (&f, m.s) |*d, v| d.* = toF64(v);
+        return f[0] * f[0] + f[1] * f[1] + f[2] * f[2] + @as(f64, @floatFromInt(alpha_weight)) * (f[3] * f[3]);
+    }
+
     inline fn termNum(m: Moments) i128 {
-        return m.s[0] * m.s[0] + m.s[1] * m.s[1] + m.s[2] * m.s[2] + alpha_weight * (m.s[3] * m.s[3]);
+        return imul(m.s[0], m.s[0]) + imul(m.s[1], m.s[1]) + imul(m.s[2], m.s[2]) + imul(alpha_weight, imul(m.s[3], m.s[3]));
     }
 };
 
@@ -557,16 +634,25 @@ const MCBox = struct {
             }
             var left: Moments = .{};
             var best: ?AxisBest = null;
+            var best_approx: f64 = 0;
             for (1..sorted.len) |pos| {
                 left.add(sorted[pos - 1]);
                 const right = j.total.sub(left);
                 if (right.n <= 0) continue;
-                const merit_num = left.termNum() * right.n + right.termNum() * left.n;
-                const merit_den = left.n * right.n;
+                // The merit is num / den = left.termNum() / left.n +
+                // right.termNum() / right.n; its f64 estimate is within a
+                // few parts in 10^15 of it (every term is non-negative). A position whose
+                // estimate is clearly below the best so far cannot beat it;
+                // the others are compared exactly, as before.
+                const approx = left.termApprox() / toF64(left.n) + right.termApprox() / toF64(right.n);
+                if (best != null and approx < best_approx * (1 - 1e-12)) continue;
+                const merit_num = imul(left.termNum(), right.n) + imul(right.termNum(), left.n);
+                const merit_den = imul(left.n, right.n);
                 if (best) |ab| {
                     if (cmpRatio(merit_num, merit_den, ab.num, ab.den) != .gt) continue;
                 }
                 best = .{ .pos = pos, .num = merit_num, .den = merit_den };
+                best_approx = approx;
             }
             j.result[axis] = best;
         }
@@ -783,20 +869,20 @@ const AssignCtx = struct {
             const qa = pts.alphas[ei];
             const idx = c.soa.nearest(q, qa, qa > 0, 0);
             const cnt = pts.entries[ei].count;
-            const d: u128 = pdistU(q, qa, c.soa.labs[idx], c.soa.alpha[idx]);
+            const wd = mul64(cnt, pdistU(q, qa, c.soa.labs[idx], c.soa.alpha[idx]));
             const ci: i128 = cnt;
-            acc.sl[idx] += @as(i128, q.l) * ci;
-            acc.sca[idx] += @as(i128, q.a) * ci;
-            acc.scb[idx] += @as(i128, q.b) * ci;
+            acc.sl[idx] += imul(q.l, ci);
+            acc.sca[idx] += imul(q.a, ci);
+            acc.scb[idx] += imul(q.b, ci);
             acc.sal[idx] += @as(u64, qa) * cnt;
             acc.wn[idx] += cnt;
-            acc.sse[idx] += @as(u128, cnt) * d;
-            acc.obj += @as(u128, cnt) * d;
+            acc.sse[idx] += wd;
+            acc.obj += wd;
             if (c.second) {
-                acc.sl2[idx] += @as(i128, q.l) * q.l * ci;
-                acc.sca2[idx] += @as(i128, q.a) * q.a * ci;
-                acc.scb2[idx] += @as(i128, q.b) * q.b * ci;
-                acc.sal2[idx] += @as(u128, qa) * qa * cnt;
+                acc.sl2[idx] += imul(@as(i64, q.l) * q.l, ci);
+                acc.sca2[idx] += imul(@as(i64, q.a) * q.a, ci);
+                acc.scb2[idx] += imul(@as(i64, q.b) * q.b, ci);
+                acc.sal2[idx] += mul64(@as(u64, qa) * qa, cnt);
             }
             if (c.assign) |a| a[ei] = @intCast(idx);
         }
@@ -1033,9 +1119,9 @@ const Refiner = struct {
         for (members) |ei| {
             const c = r.pts.entries[ei].count;
             const ci: i128 = c;
-            sl += @as(i128, r.pts.labs[ei].l) * ci;
-            sca += @as(i128, r.pts.labs[ei].a) * ci;
-            scb += @as(i128, r.pts.labs[ei].b) * ci;
+            sl += imul(r.pts.labs[ei].l, ci);
+            sca += imul(r.pts.labs[ei].a, ci);
+            scb += imul(r.pts.labs[ei].b, ci);
             sal += @as(u64, r.pts.alphas[ei]) * c;
             n += c;
         }
@@ -1076,10 +1162,11 @@ const dither_err_deadzone: f32 = 2.0;
 const dither_err_clamp: f32 = 192.0;
 
 inline fn ditherStrength(resid: f32, activity: f32) f32 {
-    const ramp = std.math.clamp((resid - 0.0) / (dither_resid_hi - 0.0), 0.0, 1.0);
-    const t = std.math.clamp(activity / dither_edge_act, 0.0, 1.0);
+    // (simd.clampF: no fminf / fmaxf calls on WebAssembly.)
+    const ramp = simd.clampF((resid - 0.0) / (dither_resid_hi - 0.0), 0.0, 1.0);
+    const t = simd.clampF(activity / dither_edge_act, 0.0, 1.0);
     const edge = 1.0 - (1.0 - dither_edge_floor) * t;
-    return std.math.clamp(ramp * edge * 1.0, 0.0, 1.0);
+    return simd.clampF(ramp * edge * 1.0, 0.0, 1.0);
 }
 
 const ostromoukhov_raw = [128][3]u16{
@@ -1176,12 +1263,12 @@ fn remapDither(arena: Allocator, px: []const Rgba, width: usize, height: usize, 
                 want_lin = memo_want_lin;
                 idx = memo_idx;
             } else {
-                for (0..3) |k| want_lin[k] = std.math.clamp(lab.srgbToLinear(src[k]) + e[k], 0.0, 1.0);
+                for (0..3) |k| want_lin[k] = simd.clampF(lab.srgbToLinear(src[k]) + e[k], 0.0, 1.0);
                 want = .{
                     lab.linearToSrgb8(want_lin[0]),
                     lab.linearToSrgb8(want_lin[1]),
                     lab.linearToSrgb8(want_lin[2]),
-                    clampU8(@as(f32, @floatFromInt(src[3])) + std.math.clamp(e[3], -dither_err_clamp, dither_err_clamp)),
+                    clampU8(@as(f32, @floatFromInt(src[3])) + simd.clampF(e[3], -dither_err_clamp, dither_err_clamp)),
                 };
                 idx = soa.nearest(lab.fromRgb(want[0], want[1], want[2]), want[3], true, px[base][3]);
                 if (isZero(e)) {
@@ -1222,7 +1309,7 @@ fn remapDither(arena: Allocator, px: []const Rgba, width: usize, height: usize, 
 }
 
 inline fn clampU8(v: f32) u8 {
-    return @intFromFloat(std.math.clamp(@round(v), 0.0, 255.0));
+    return @intFromFloat(simd.clampF(simd.round(v), 0.0, 255.0));
 }
 
 // --- quality ------------------------------------------------------------------------------------
@@ -1273,7 +1360,7 @@ fn qualityScore(arena: Allocator, entries: []const ColorCount, palette: []const 
     const mse = @as(f64, @floatFromInt(sum)) / @as(f64, @floatFromInt(n));
     if (mse <= 0.0 and lossless) return 100;
     const score = @min(100.0 / (1.0 + @sqrt(mse) / 2048.0), 99.0);
-    return @intFromFloat(std.math.clamp(@round(score), 0.0, 99.0));
+    return @intFromFloat(simd.clampF(simd.round(score), 0.0, 99.0));
 }
 
 // --- passes ---------------------------------------------------------------------------------------
@@ -1399,9 +1486,9 @@ fn mergeDown(arena: Allocator, input: *const PassInput, out: Pass, cfg: Config) 
             const idx = soa.nearest(q, a, a > 0, 0);
             const c: i128 = e.count;
             w[idx] += e.count;
-            sl[idx] += @as(i128, q.l) * c;
-            sca[idx] += @as(i128, q.a) * c;
-            scb[idx] += @as(i128, q.b) * c;
+            sl[idx] += imul(q.l, c);
+            sca[idx] += imul(q.a, c);
+            scb[idx] += imul(q.b, c);
             sa[idx] += @as(u64, a) * e.count;
         }
         var best: ?struct { cost: u128, i: usize, j: usize } = null;
