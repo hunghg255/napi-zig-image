@@ -16,6 +16,7 @@ test {
     _ = ops;
     _ = @import("simd.zig");
     _ = @import("adler32.zig");
+    _ = @import("fdeflate.zig");
     _ = resize;
     _ = @import("pipeline.zig");
     _ = @import("avif.zig");
