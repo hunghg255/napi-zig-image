@@ -196,13 +196,23 @@ configuration with the fonts of resvg's test suite and its aliases (see
 `test/svg-parity.test.mjs` checks sizes, errors and backgrounds exactly and
 a set of drawings with the metric above.
 
+**Speed** (`bench/svg.mjs`, median of one render at a time, on a shared
+4-vCPU VM where runs vary by 10-20%; details in `bench/README.md`):
+
+| Case | napi-zig-image | @napi-rs/image | wasm | upstream's wasm |
+| --- | ---: | ---: | ---: | ---: |
+| Debian logo (1600x1600), raw pixels | 6.6 ms | 17.2 ms | 14.3 ms | 47.1 ms |
+| 15 lines of 14 px text (1600x1200) | 10.2 ms | 27.0 ms | (no fonts) | (no fonts) |
+| 300 shapes, gradients, dashes (4000x3000) | 152 ms | 299 ms | 197 ms | 607 ms |
+| blur 40 + drop shadows (2000x2000) | 402 ms | 1282 ms | 505 ms | 2776 ms |
+| google-meet logo (a large blur, 1000x1000) | 35 ms | 109 ms | 68 ms | 288 ms |
+
 **Known differences** (where the resvg suite differs most):
 
 - **Filters** follow resvg (every `fe*` primitive, filter regions,
   `primitiveUnits`, `color-interpolation-filters`, the CSS filter
   functions), and so do `mix-blend-mode`, `isolation`, `transform-origin`
-  and `context-fill` / `context-stroke`. A large blur costs what it costs
-  upstream (the google-meet logo renders in about 140 ms on both).
+  and `context-fill` / `context-stroke`.
 - **Images**: `<image>` and `feImage` load PNG, JPEG, GIF (stb_image),
   WebP (libwebp) and SVG, from a data URL or a file path (relative to the
   working directory, as upstream); a nested SVG can only load data URLs,
@@ -272,10 +282,10 @@ The differences:
 - `compressJpeg`, `losslessCompressPng` and `pngQuantize` work (upstream
   skips their tests on wasm).
 
-The module is 8.6 MB (2.5 MB gzipped; upstream's is 12.2 MB). It is built
+The module is 8.7 MB (2.5 MB gzipped; upstream's is 12.2 MB). It is built
 with SIMD128 (libwebp, Highway / libjxl and the Zig `@Vector` kernels) and
-the exception-handling proposal (setjmp / longjmp in libjpeg, libaom and
-FreeType's rasterizer), which every engine with wasm threads supports
+the exception-handling proposal (setjmp / longjmp in libjpeg and libaom),
+which every engine with wasm threads supports
 (Node.js 22+, this package's minimum; Chrome 95+, Firefox 100+, Safari 16.4+); its memory grows
 up to 4 GiB. Speed is about 2-4x below the native build, and on par with
 or faster than upstream's wasm build except for PNG and JPEG decoding

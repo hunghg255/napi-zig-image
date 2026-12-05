@@ -1,7 +1,8 @@
 # Benchmarks
 
 Two scripts, both comparing against `@napi-rs/image@1.16.0` and `sharp`
-(and `svg-fidelity.mjs`, the SVG rendering comparison, below):
+(and `svg.mjs` and `svg-fidelity.mjs`, the SVG rendering speed and
+fidelity comparisons, below):
 
 - `bench.mjs`: a port of upstream's `bench/bench.mjs`. It measures the
   throughput of a whole pipeline (decode, EXIF rotate, resize, encode), with
@@ -116,10 +117,60 @@ anti-aliased edges have more distinct values than tiny-skia's, so the PNG
 is larger (upstream's own pixels encode to about 53 KB here).
 
 Text is laid out the way usvg lays it out (HarfBuzz shaping); that costs
-about as much as upstream's layout (1-2 ms for 15 lines of text), but
-plutovg fills the many small glyph curves more slowly than tiny-skia: 15
-lines of 14 px text at 1600x1200 take about 75-80 ms here against 40-45 ms
-upstream (as before the text port: the rasterization did not change).
+about as much as upstream's layout (1-2 ms for 15 lines of text). Glyphs
+used to be the slow part (FreeType's rasterizer kept a band's cells in
+sorted lists and split the band when a line of text overflowed its pool);
+see `svg.mjs` below for the current numbers.
+
+### SVG rendering (`svg.mjs`, `BENCH_TIME=2000`, median)
+
+`bench/svg.mjs` times one `Transformer.fromSvg(svg).rawPixelsSync()` (or
+`.pngSync()`) at a time on synthetic pages, natively or, with `--wasm`, the
+async calls of the WebAssembly builds. `SVG_LOGOS=<dir>` adds the
+google-meet logo (a 1000x1000 blur) and a pass over a logo corpus,
+`RESVG_TESTS=<dir>` passes over resvg's test directories.
+
+```sh
+node bench/svg.mjs          # BENCH_TIME, BENCH_FILTER=regex, BENCH_ADDON=<a .node to measure instead>
+node bench/svg.mjs --wasm   # BENCH_ADDON=<a napi-zig-image.wasm32-wasi-threads.cjs>
+```
+
+"Before" is 7542ba1, "after" the rasterizer, blending, filter and
+conversion work of the SVG performance round (every file of resvg's test
+suite and of the icons corpus renders to the same bytes as before). The
+upstream column is from the "after" run; it moved by up to 15% between
+runs.
+
+| Case (native, portable linux-x64 binary) | before | after | @napi-rs/image |
+| --- | ---: | ---: | ---: |
+| Debian logo (1600x1600) `.png()` | 19.81 ms | 19.33 ms | 28.03 ms |
+| Debian logo (1600x1600) raw | 9.38 ms | 6.60 ms | 17.16 ms |
+| text page: 15 lines of 14 px (1600x1200) | 73.75 ms | **10.19 ms** | 26.95 ms |
+| text page: mixed styles (1600x1200) | 67.39 ms | **14.96 ms** | 67.81 ms |
+| large canvas: 300 shapes (4000x3000) | 164.35 ms | 151.90 ms | 298.69 ms |
+| filters: blur 40 + drop shadows (2000x2000) | 1433.07 ms | **402.15 ms** | 1282.28 ms |
+| google-meet logo (blur 1000x1000) | 108.47 ms | **35.04 ms** | 109.08 ms |
+
+| Case (WebAssembly, one process per case) | before | after | @napi-rs/image-wasm32-wasi |
+| --- | ---: | ---: | ---: |
+| Debian logo (1600x1600) `.png()` | 40.96 ms | 35.25 ms | 60.90 ms |
+| Debian logo (1600x1600) raw | 19.33 ms | 14.34 ms | 47.08 ms |
+| large canvas: 300 shapes (4000x3000) | 283.10 ms | 197.02 ms | 607.37 ms |
+| filters: blur 40 + drop shadows (2000x2000) | 1634.75 ms | **504.72 ms** | 2775.73 ms |
+| google-meet logo (blur 1000x1000) | 166.49 ms | **68.30 ms** | 288.41 ms |
+
+- The text pages are left out of the wasm table: neither wasm build has
+  fonts (WASI has no system fonts), so both draw only the background.
+- `--wasm` runs each case in its own process (as above): in one long
+  process both wasm builds run out of their 4 GB memory, because Node.js
+  does not know about the memory the wasm side holds for each
+  `Transformer` and collects them too late.
+- What changed: plutovg's rasterizer keeps a band's cells in a dense array
+  with a bitmap of the cells in use (reused within a canvas); source-over
+  of solid colors and of gradient / image rows works on 8 pixels at a
+  time; the filters' box and IIR blurs read memory in order on vectors;
+  the color-space conversion and the conversion to straight RGBA use
+  tables; a text element's glyph outlines are read from the font once.
 
 ### Optimizers (`micro.mjs`, `BENCH_TIME=1500`, median)
 
@@ -258,7 +309,7 @@ the WebP input the same at q90.
 | encode JPEG q90 | **20.31 ms** | 47.62 ms | 7.72 ms |
 | encode WebP q90 | 202.95 ms | 213.53 ms | 66.89 ms |
 | encode AVIF q70 speed 8 | 707.10 ms | 755.96 ms | 210.31 ms |
-| `fromSvg` (Debian logo, 1600x1600) to PNG | 82.07 ms | **65.85 ms** | 49.29 ms |
+| `fromSvg` (Debian logo, 1600x1600) to PNG | **28.95 ms** | 48.72 ms | 19.98 ms |
 | `losslessCompressPng` | 747.90 ms | 777.06 ms | 281.50 ms |
 | throughput: JPEG → resize(256) → WebP q75, 4 in flight | 67.4 ops/s | 63.6 ops/s | 102.7 ops/s |
 
@@ -268,8 +319,11 @@ the WebP input the same at q90.
 - **JPEG decode** is mozjpeg's C IDCT here (its SIMD is x86 / Arm only) and
   zune-jpeg upstream, which is faster on wasm. **PNG decode** is slower
   too; the native build is on par with upstream.
+- The `fromSvg` row was measured again after the SVG performance round
+  (see `svg.mjs` above): 36.41 / 54.39 / 25.11 ms before it in the same
+  session (82.07 / 65.85 / 49.29 ms in the run of the rest of the table).
 - `losslessCompressPng` (and `pngQuantize`) use one thread per call on
   wasm (a wasm thread is a JS worker; the pool's threads run the calls);
   natively they use every core.
-- Binary size: 8.6 MB (2.5 MB gzipped) here against 12.2 MB (4.2 MB
+- Binary size: 8.7 MB (2.5 MB gzipped) here against 12.2 MB (4.2 MB
   gzipped) upstream.

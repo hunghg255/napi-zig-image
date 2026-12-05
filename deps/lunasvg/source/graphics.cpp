@@ -764,10 +764,16 @@ void Canvas::convertToLuminanceMask()
         for(int x = 0; x < width; x++) {
             auto pixel = pixels[x];
             auto a = (pixel >> 24) & 0xFF;
+            // napi-zig-image: transparent stays 0 (l * 0), and an opaque
+            // pixel needs no division (the same values, faster).
+            if(a == 0) {
+                pixels[x] = 0;
+                continue;
+            }
             auto r = (pixel >> 16) & 0xFF;
             auto g = (pixel >> 8) & 0xFF;
             auto b = (pixel >> 0) & 0xFF;
-            if(a) {
+            if(a != 255) {
                 r = (r * 255) / a;
                 g = (g * 255) / a;
                 b = (b * 255) / a;

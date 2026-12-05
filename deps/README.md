@@ -84,13 +84,17 @@ upstream license file.
   `primitiveUnits`, inputs, `color-interpolation-filters`, the CSS filter
   functions) and `svgfilterengine.cpp` (resvg's rendering of every `fe*`
   primitive on premultiplied plutovg surfaces, in a layer with the
-  rotation removed, as resvg does) are new; `mix-blend-mode`, `isolation`,
+  rotation removed, as resvg does; the box and IIR blurs, the colour-space
+  conversion and the compositing are vectorized or reordered to read
+  memory in order, with resvg's arithmetic unchanged) are new; `mix-blend-mode`, `isolation`,
   `image-rendering`, `transform-origin`, `context-fill` / `context-stroke`
   and usvg's ellipse radii rules are added; `<image>` and `feImage` also
   load WebP (libwebp) and SVG (a nested document, normalized by
   `src/svg.zig` as the main one); the bounding boxes are tight (curve
   extrema, as tiny-skia computes them), and masks and clip paths cover the
   whole layer, which a filter region can make larger than the element.
+  `Canvas::convertToLuminanceMask` skips the divisions of transparent and
+  opaque pixels (the same values).
   lunasvg and plutovg are compiled with `-ffp-contract=off`: Rust never
   fuses a multiply and an add, and a fused one moves filter regions by a
   pixel.
@@ -120,7 +124,21 @@ upstream license file.
   font and glyph caches are locked with a pthread mutex on POSIX
   (`plutovg-font.c`; upstream only locks on Windows or with C11
   `threads.h`). (Its font code is no longer used: SVG text goes through
-  HarfBuzz.)
+  HarfBuzz.) Speed, with the same pixels: FreeType's rasterizer
+  (`plutovg-ft-raster.c`) keeps the cells of a band in a dense array with
+  a bitmap of the cells in use, instead of sorted linked lists in an 8 KB
+  pool (finding a cell walked its row, and a full pool split the band and
+  decomposed the whole outline again: a line of text, one wide path, took
+  several milliseconds); without the pool it no longer needs
+  `setjmp`/`longjmp`. A band holds up to 64K cells (area and cover side
+  by side), and its buffer is kept in the span buffer for the next path
+  of the canvas (`plutovg_span_buffer_t.raster_work`, freed with it);
+  the outline conversion rounds coordinates inline instead of calling
+  `roundf` (`plutovg-rasterize.c`, the same values). Source-over of a
+  solid color or of a gradient / texture row is done 8 pixels at a time
+  with vector types, the pad mode of linear gradients has its own loop,
+  and the clamp of filtered image sampling is computed once per paint
+  instead of per tap (`plutovg-blend.c`).
 
 - **libjxl**: the public headers (`lib/include/jxl`), the 76 sources of
   the decoder (`JPEGXL_INTERNAL_DEC_SOURCES` plus `cms/jxl_cms.cc`) and the

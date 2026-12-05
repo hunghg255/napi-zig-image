@@ -33,10 +33,8 @@ pub fn addLibrary(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std
     m.addIncludePath(b.path("src/c"));
     m.addIncludePath(b.path("deps/harfbuzz/src"));
     m.addIncludePath(b.path("deps/sheenbidi/Headers"));
-    // (WebAssembly: FreeType's rasterizer uses setjmp/longjmp, through the
-    // exception-handling proposal.)
     const c_flags = common ++ &[_][]const u8{ "-std=gnu11", "-fvisibility=hidden" };
-    m.addCSourceFiles(.{ .root = b.path("deps/plutovg/source"), .files = &plutovg_files, .flags = if (target.result.cpu.arch.isWasm()) c_flags ++ &[_][]const u8{ "-mllvm", "-wasm-enable-sjlj" } else c_flags });
+    m.addCSourceFiles(.{ .root = b.path("deps/plutovg/source"), .files = &plutovg_files, .flags = c_flags });
     const cxx = common ++ &[_][]const u8{ "-std=c++17", "-fno-exceptions", "-fno-rtti" };
     // (Hidden visibility: nothing outside the addon calls lunasvg, plutovg or
     // the text code, so the linker drops what is not used, such as
