@@ -194,7 +194,21 @@ static void ft_outline_destroy(PVG_FT_Outline* outline)
     free(outline);
 }
 
-#define FT_COORD(x) (PVG_FT_Pos)(roundf(x * 64))
+/* napi-zig-image: roundf(v * 64) without the libm call (one per coordinate
+   of every point). Below 2^23 in magnitude, the truncation and the fraction
+   are exact, and a fraction of at least one half rounds away from zero, as
+   roundf does; larger values (already integers) and NaN go to roundf. */
+static inline PVG_FT_Pos ft_coord(float v)
+{
+    v *= 64;
+    if(!(v > -8388608.f && v < 8388608.f))
+        return (PVG_FT_Pos)(roundf(v));
+    int i = (int)v;
+    float f = v - (float)i;
+    return (PVG_FT_Pos)(i + (f >= 0.5f) - (f <= -0.5f));
+}
+
+#define FT_COORD(x) ft_coord(x)
 static void ft_outline_move_to(PVG_FT_Outline* ft, float x, float y)
 {
     ft->points[ft->n_points].x = FT_COORD(x);

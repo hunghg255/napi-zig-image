@@ -205,7 +205,7 @@ pub fn render(input: []const u8, background: ?[]const u8, failure: *Failure) err
     };
     // plutovg's pixels: premultiplied ARGB32 in native byte order.
     const px: u32 = @as(u32, bg[3]) << 24 | @as(u32, bg[0]) << 16 | @as(u32, bg[1]) << 8 | bg[2];
-    @memset(std.mem.bytesAsSlice(u32, img.data), px);
+    fill32(std.mem.bytesAsSlice(u32, img.data), px);
 
     nzi_svg_render(lunadoc, img.data.ptr, @intCast(raster.width), @intCast(raster.height), raster.scale);
     toStraightRgba(img.data);
@@ -230,6 +230,20 @@ fn premultiply(c: color.Color) [4]u8 {
     return out;
 }
 
+/// `@memset` of 32-bit pixels: a byte memset when the four bytes are equal
+/// (a transparent background), else 16 pixels per store.
+fn fill32(pixels: []align(1) u32, px: u32) void {
+    if (px == (px & 0xff) *% 0x01010101) {
+        @memset(std.mem.sliceAsBytes(pixels), @truncate(px));
+        return;
+    }
+    const N = 16;
+    const v: @Vector(N, u32) = @splat(px);
+    var i: usize = 0;
+    while (i + N <= pixels.len) : (i += N) pixels[i..][0..N].* = v;
+    @memset(pixels[i..], px);
+}
+
 /// Premultiplied native-endian ARGB32 to straight RGBA8, with tiny-skia's
 /// `demultiply` rounding.
 fn toStraightRgba(data: []u8) void {
@@ -240,16 +254,29 @@ fn toStraightRgba(data: []u8) void {
         // (most of a picture): R and B swap places, transparent is zero.
         const N = 8;
         const V = @Vector(N, u32);
+        const swap = struct {
+            inline fn f(v: V) V {
+                return (v & @as(V, @splat(0xff00ff00))) | ((v >> @splat(16)) & @as(V, @splat(0xff))) | ((v & @as(V, @splat(0xff))) << @splat(16));
+            }
+        }.f;
         while (start + N <= pixels.len) : (start += N) {
             const v: V = pixels[start..][0..N].*;
+            // (the common cases first, with one reduction each)
+            if (@reduce(.And, v) >= 0xff000000) {
+                pixels[start..][0..N].* = swap(v);
+                continue;
+            }
+            if (@reduce(.Or, v) < 0x01000000) {
+                pixels[start..][0..N].* = @splat(0);
+                continue;
+            }
             const a = v >> @splat(24);
             // alpha + 1 is 256 or 1 (low byte 0 or 1) only for 255 and 0
             if (!@reduce(.And, ((a +% @as(V, @splat(1))) & @as(V, @splat(0xff))) <= @as(V, @splat(1)))) {
                 toStraightRgbaScalar(data[start * 4 ..][0 .. N * 4]);
                 continue;
             }
-            const swapped = (v & @as(V, @splat(0xff00ff00))) | ((v >> @splat(16)) & @as(V, @splat(0xff))) | ((v & @as(V, @splat(0xff))) << @splat(16));
-            pixels[start..][0..N].* = @select(u32, a == @as(V, @splat(0)), @as(V, @splat(0)), swapped);
+            pixels[start..][0..N].* = @select(u32, a == @as(V, @splat(0)), @as(V, @splat(0)), swap(v));
         }
     }
     toStraightRgbaScalar(data[start * 4 ..]);
@@ -317,6 +344,14 @@ test "toStraightRgba: the vector path gives the scalar results" {
     toStraightRgba(&a);
     toStraightRgbaScalar(&b);
     try std.testing.expectEqualSlices(u8, &b, &a);
+}
+
+test "fill32" {
+    var a: [37]u32 = undefined;
+    for ([_]u32{ 0, 0xffffffff, 0xff336699, 0x80402010 }) |px| {
+        fill32(&a, px);
+        for (a) |p| try std.testing.expectEqual(px, p);
+    }
 }
 
 test "rasterSize" {
