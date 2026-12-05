@@ -93,6 +93,8 @@ upstream license file.
   `src/svg.zig` as the main one); the bounding boxes are tight (curve
   extrema, as tiny-skia computes them), and masks and clip paths cover the
   whole layer, which a filter region can make larger than the element.
+  `Canvas::convertToLuminanceMask` skips the divisions of transparent and
+  opaque pixels (the same values).
   lunasvg and plutovg are compiled with `-ffp-contract=off`: Rust never
   fuses a multiply and an add, and a fused one moves filter regions by a
   pixel.
@@ -128,9 +130,15 @@ upstream license file.
   pool (finding a cell walked its row, and a full pool split the band and
   decomposed the whole outline again: a line of text, one wide path, took
   several milliseconds); without the pool it no longer needs
-  `setjmp`/`longjmp`. Source-over of a solid color or of a gradient /
-  texture row is done 8 pixels at a time with vector types, and the pad
-  mode of linear gradients has its own loop (`plutovg-blend.c`).
+  `setjmp`/`longjmp`. A band holds up to 64K cells (area and cover side
+  by side), and its buffer is kept in the span buffer for the next path
+  of the canvas (`plutovg_span_buffer_t.raster_work`, freed with it);
+  the outline conversion rounds coordinates inline instead of calling
+  `roundf` (`plutovg-rasterize.c`, the same values). Source-over of a
+  solid color or of a gradient / texture row is done 8 pixels at a time
+  with vector types, the pad mode of linear gradients has its own loop,
+  and the clamp of filtered image sampling is computed once per paint
+  instead of per tap (`plutovg-blend.c`).
 
 - **libjxl**: the public headers (`lib/include/jxl`), the 76 sources of
   the decoder (`JPEGXL_INTERNAL_DEC_SOURCES` plus `cms/jxl_cms.cc`) and the
