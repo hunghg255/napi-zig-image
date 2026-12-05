@@ -289,10 +289,10 @@ fn toStraightRgbaScalar(data: []u8) void {
         var g: u8 = @truncate(p >> 8);
         var b: u8 = @truncate(p);
         if (a != 255 and a != 0) {
-            const af: f64 = @as(f64, @floatFromInt(a)) / 255.0;
-            r = demul(r, af);
-            g = demul(g, af);
-            b = demul(b, af);
+            const row = &demul_table[a];
+            r = row[r];
+            g = row[g];
+            b = row[b];
         } else if (a == 0) {
             r = 0;
             g = 0;
@@ -301,6 +301,18 @@ fn toStraightRgbaScalar(data: []u8) void {
         data[i * 4 ..][0..4].* = .{ r, g, b, a };
     }
 }
+
+/// `demul(v, a / 255)` for every alpha and channel (64 KB): a semi-transparent
+/// picture (a gradient with stop-opacity) is three divisions per pixel otherwise.
+const demul_table: [256][256]u8 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var t: [256][256]u8 = undefined;
+    for (0..256) |a| {
+        const af: f64 = @as(f64, @floatFromInt(a)) / 255.0;
+        for (0..256) |v| t[a][v] = if (a == 0) 0 else demul(@intCast(v), af);
+    }
+    break :blk t;
+};
 
 fn demul(v: u8, a: f64) u8 {
     const x = @as(f64, @floatFromInt(v)) / a + 0.5;
@@ -344,6 +356,13 @@ test "toStraightRgba: the vector path gives the scalar results" {
     toStraightRgba(&a);
     toStraightRgbaScalar(&b);
     try std.testing.expectEqualSlices(u8, &b, &a);
+}
+
+test "demul_table" {
+    for (1..255) |a| {
+        const af: f64 = @as(f64, @floatFromInt(a)) / 255.0;
+        for (0..256) |v| try std.testing.expectEqual(demul(@intCast(v), af), demul_table[a][v]);
+    }
 }
 
 test "fill32" {
