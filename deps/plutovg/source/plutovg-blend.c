@@ -29,6 +29,8 @@ typedef struct {
     int height;
     int stride;
     int const_alpha;
+    float max_x; /* napi-zig-image: the largest x and y below width and height */
+    float max_y;
 } texture_data_t;
 
 typedef struct {
@@ -1075,8 +1077,8 @@ static inline float filtered_bicubic_far(float t)
 static inline uint32_t filtered_sample(const texture_data_t* texture, float x, float y)
 {
     // Exclusive -> inclusive, as tiny-skia's `gather_ix`.
-    float w = nextafterf((float)texture->width, 0.f);
-    float h = nextafterf((float)texture->height, 0.f);
+    float w = texture->max_x;
+    float h = texture->max_y;
     x = x > 0.f ? (x < w ? x : w) : 0.f;
     y = y > 0.f ? (y < h ? y : h) : 0.f;
     return ((const uint32_t*)(texture->data + (int)y * texture->stride))[(int)x];
@@ -1461,6 +1463,9 @@ static void plutovg_blend_texture(plutovg_canvas_t* canvas, const plutovg_textur
     data.height = texture->surface->height;
     data.stride = texture->surface->stride;
     data.const_alpha = lroundf(state->opacity * texture->opacity * 256);
+    /* (once per paint: filtered_sample's clamp, per tap, was most of the time) */
+    data.max_x = nextafterf((float)data.width, 0.f);
+    data.max_y = nextafterf((float)data.height, 0.f);
 
     plutovg_matrix_multiply(&data.matrix, &data.matrix, &state->matrix);
     if(!plutovg_matrix_invert(&data.matrix, &data.matrix))
