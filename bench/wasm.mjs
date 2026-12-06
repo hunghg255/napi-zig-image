@@ -54,6 +54,7 @@ const cases = {
   'encode AVIF q70 speed 8': (m) => m.Transformer.fromRgbaPixels(RGBA, W, H).avif({ quality: 70, speed: 8 }),
   'fromSvg (Debian logo) to PNG': (m) => m.Transformer.fromSvg(SVG).png(),
   'losslessCompressPng': (m) => m.losslessCompressPng(PNG),
+  'pngQuantize': (m) => m.pngQuantize(PNG),
 }
 
 async function median(fn) {

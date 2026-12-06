@@ -30,6 +30,8 @@ const W = 1024
 const H = 681
 const raw = { raw: { width: W, height: H, channels: 4 } }
 // The same image as AVIF (upstream's encoder, default options), TIFF and BMP.
+const SMALL = Buffer.from(napirs.Transformer.fromRgbaPixels(RGBA, W, H).resize(256).rawPixelsSync())
+const SMALL_H = SMALL.length / 1024
 const AVIF = new napirs.Transformer(PNG).avifSync()
 const TIFF = new napirs.Transformer(PNG).tiffSync()
 const BMP = new napirs.Transformer(PNG).bmpSync()
@@ -145,6 +147,11 @@ const cases = {
   'decode BMP': {
     'napi-zig-image': () => new zig.Transformer(BMP).rawPixels(),
     '@napi-rs/image': () => new napirs.Transformer(BMP).rawPixels(),
+  },
+  // (A 256x170 image: the PNG inside, fast compression. sharp has no ICO.)
+  'encode ICO': {
+    'napi-zig-image': () => zig.Transformer.fromRgbaPixels(SMALL, 256, SMALL_H).ico(),
+    '@napi-rs/image': () => napirs.Transformer.fromRgbaPixels(SMALL, 256, SMALL_H).ico(),
   },
   'fromSvg (Debian logo) .rawPixels()': {
     'napi-zig-image': () => zig.Transformer.fromSvg(SVG).rawPixels(),
