@@ -1,0 +1,71 @@
+# Releases napi-zig-image from main: Actions > Release > Run workflow.
+#
+# 1. Bump "version" in package.json on main first (a pull request, e.g. with
+#    `npm version 0.2.0 --no-git-tag-version`).
+# 2. Run this workflow: it checks that package.json on main has that
+#    version and that the tag is new, creates the annotated tag v<version>
+#    on main, and starts ci.yml on it. ci.yml builds every target, tests
+#    them, publishes the packages to npm and creates the GitHub release.
+#
+# Pushing a v* tag by hand does the same, without this workflow.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, as in package.json on main (e.g. 0.2.0)'
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+    steps:
+      - name: Only from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::run this workflow on main (it ran on $GITHUB_REF)"
+          exit 1
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          VERSION=${VERSION#v}
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          actual=$(node -p "require('./package.json').version")
+          if [ "$actual" != "$VERSION" ]; then
+            echo "::error::package.json on main has version $actual, not $VERSION: bump it first"
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/v$VERSION" >/dev/null; then
+            echo "::error::tag v$VERSION exists"
+            exit 1
+          fi
+      - name: Tag
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "v$VERSION" -m "v$VERSION"
+          git push origin "v$VERSION"
+      # (A tag pushed with this workflow's token starts no workflow, but a
+      # workflow_dispatch does.)
+      - name: Build, test and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run ci.yml --ref "v$VERSION"
+          echo "ci.yml started on v$VERSION: ${{ github.server_url }}/${{ github.repository }}/actions/workflows/ci.yml"

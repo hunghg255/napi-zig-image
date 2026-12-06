@@ -396,6 +396,25 @@ library dependency.
 333 pass, 33 skipped (the 21 skipped natively on Linux, plus the 12 SVG
 text cases).
 
+## Releasing
+
+CI publishes to npm when a `v*` tag is pushed. It publishes the main
+package and one package per target, then creates the GitHub release.
+
+1. Bump `version` in `package.json` on `main` through a pull request, for
+   example with `npm version 0.2.0 --no-git-tag-version`.
+2. Start the release in one of two ways:
+   - Go to Actions > **Release** > *Run workflow* on `main` and enter the
+     version. The workflow checks it against `package.json`, creates the
+     tag `v0.2.0`, and starts CI on that tag.
+   - Push the tag yourself: `git tag -a v0.2.0 -m v0.2.0 && git push origin v0.2.0`.
+3. The `publish` job runs once every test job has passed. It fails if the
+   tag does not match `package.json`.
+   - A prerelease version such as `0.2.0-beta.1` is published under the
+     `next` dist-tag and gets a prerelease on GitHub.
+   - Packages are published with the `NPM_TOKEN` repository secret, or
+     with npm trusted publishing for any package that trusts `ci.yml`.
+
 ## License
 
 MIT. See [LICENSE](./LICENSE) for this project and the attribution of the
