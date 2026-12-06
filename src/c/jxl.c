@@ -11,6 +11,11 @@
 
 #include <jxl/cms.h>
 #include <jxl/decode.h>
+#include <jxl/parallel_runner.h>
+
+// src/jxl_runner.zig: a thread pool (in place on WebAssembly).
+JxlParallelRetCode nzi_jxl_parallel_runner(void *runner_opaque, void *jpegxl_opaque, JxlParallelRunInit init,
+                                           JxlParallelRunFunction func, uint32_t start_range, uint32_t end_range);
 
 // Same limits as upstream (`jxl.rs`).
 #define NZI_JXL_MAX_OUTPUT_BYTES ((uint64_t)512 * 1024 * 1024)
@@ -71,6 +76,9 @@ int nzi_jxl_decode(const uint8_t *data, size_t len, NziJxlImage *out, char *msg,
   if (JxlDecoderSubscribeEvents(dec, JXL_DEC_BASIC_INFO | JXL_DEC_COLOR_ENCODING | JXL_DEC_FULL_IMAGE) != JXL_DEC_SUCCESS ||
       JxlDecoderSetUnpremultiplyAlpha(dec, JXL_TRUE) != JXL_DEC_SUCCESS ||
       JxlDecoderSetCms(dec, *JxlGetDefaultCms()) != JXL_DEC_SUCCESS ||
+#ifndef __wasm__
+      JxlDecoderSetParallelRunner(dec, nzi_jxl_parallel_runner, NULL) != JXL_DEC_SUCCESS ||
+#endif
       JxlDecoderSetInput(dec, data, len) != JXL_DEC_SUCCESS)
     return fail(dec, msg, msg_len, "cannot set up the decoder");
   // (The input is not closed: libjxl then reports a cut-off file as

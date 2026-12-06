@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <map>
 #include <memory>
 
 namespace nzi {
@@ -1230,19 +1231,67 @@ void penCubic(hb_draw_funcs_t*, void* d, hb_draw_state_t*, float c1x, float c1y,
 }
 void penClose(hb_draw_funcs_t*, void* d, hb_draw_state_t*, void*) { plutovg_path_close(static_cast<Pen*>(d)->path); }
 
-hb_draw_funcs_t* drawFuncs()
+// A glyph's outline as HarfBuzz draws it (font units), recorded once per
+// font and glyph of a text element and replayed through each glyph's Pen:
+// the same calls with the same values as drawing it again.
+struct GlyphOutline {
+    std::vector<uint8_t> verbs; // 0 move, 1 line, 2 quad, 3 cubic, 4 close
+    std::vector<float> coords;
+};
+
+void recMove(hb_draw_funcs_t*, void* d, hb_draw_state_t*, float x, float y, void*)
+{
+    auto* o = static_cast<GlyphOutline*>(d);
+    o->verbs.push_back(0);
+    o->coords.insert(o->coords.end(), {x, y});
+}
+void recLine(hb_draw_funcs_t*, void* d, hb_draw_state_t*, float x, float y, void*)
+{
+    auto* o = static_cast<GlyphOutline*>(d);
+    o->verbs.push_back(1);
+    o->coords.insert(o->coords.end(), {x, y});
+}
+void recQuad(hb_draw_funcs_t*, void* d, hb_draw_state_t*, float cx, float cy, float x, float y, void*)
+{
+    auto* o = static_cast<GlyphOutline*>(d);
+    o->verbs.push_back(2);
+    o->coords.insert(o->coords.end(), {cx, cy, x, y});
+}
+void recCubic(hb_draw_funcs_t*, void* d, hb_draw_state_t*, float c1x, float c1y, float c2x, float c2y, float x, float y, void*)
+{
+    auto* o = static_cast<GlyphOutline*>(d);
+    o->verbs.push_back(3);
+    o->coords.insert(o->coords.end(), {c1x, c1y, c2x, c2y, x, y});
+}
+void recClose(hb_draw_funcs_t*, void* d, hb_draw_state_t*, void*) { static_cast<GlyphOutline*>(d)->verbs.push_back(4); }
+
+hb_draw_funcs_t* recordFuncs()
 {
     static hb_draw_funcs_t* funcs = [] {
         hb_draw_funcs_t* f = hb_draw_funcs_create();
-        hb_draw_funcs_set_move_to_func(f, penMove, nullptr, nullptr);
-        hb_draw_funcs_set_line_to_func(f, penLine, nullptr, nullptr);
-        hb_draw_funcs_set_quadratic_to_func(f, penQuad, nullptr, nullptr);
-        hb_draw_funcs_set_cubic_to_func(f, penCubic, nullptr, nullptr);
-        hb_draw_funcs_set_close_path_func(f, penClose, nullptr, nullptr);
+        hb_draw_funcs_set_move_to_func(f, recMove, nullptr, nullptr);
+        hb_draw_funcs_set_line_to_func(f, recLine, nullptr, nullptr);
+        hb_draw_funcs_set_quadratic_to_func(f, recQuad, nullptr, nullptr);
+        hb_draw_funcs_set_cubic_to_func(f, recCubic, nullptr, nullptr);
+        hb_draw_funcs_set_close_path_func(f, recClose, nullptr, nullptr);
         hb_draw_funcs_make_immutable(f);
         return f;
     }();
     return funcs;
+}
+
+void replayOutline(const GlyphOutline& o, Pen& pen)
+{
+    const float* c = o.coords.data();
+    for(uint8_t v : o.verbs) {
+        switch(v) {
+        case 0: penMove(nullptr, &pen, nullptr, c[0], c[1], nullptr), c += 2; break;
+        case 1: penLine(nullptr, &pen, nullptr, c[0], c[1], nullptr), c += 2; break;
+        case 2: penQuad(nullptr, &pen, nullptr, c[0], c[1], c[2], c[3], nullptr), c += 4; break;
+        case 3: penCubic(nullptr, &pen, nullptr, c[0], c[1], c[2], c[3], c[4], c[5], nullptr), c += 6; break;
+        default: penClose(nullptr, &pen, nullptr, nullptr); break;
+        }
+    }
 }
 
 struct OutlineFonts {
@@ -1407,6 +1456,7 @@ bool layoutText(const TextInput& text, TextOutput& out)
 
     // flatten
     OutlineFonts outlineFonts{db, {}};
+    std::map<std::pair<hb_font_t*, uint32_t>, GlyphOutline> outlines;
     for(auto& s : spans) {
         const TextSpan& span = *s.span;
         auto decoration = [&](plutovg_path_t*& p, int fill, int stroke) {
@@ -1432,8 +1482,13 @@ bool layoutText(const TextInput& text, TextOutput& out)
             hb_font_t* font = outlineFonts.get(g.font, v);
             if(!font)
                 continue;
+            auto it = outlines.find({font, g.id});
+            if(it == outlines.end()) {
+                it = outlines.emplace(std::make_pair(font, (uint32_t)g.id), GlyphOutline()).first;
+                hb_font_draw_glyph_or_fail(font, g.id, recordFuncs(), &it->second);
+            }
             Pen pen{path, g.outlineTransform()};
-            hb_font_draw_glyph_or_fail(font, g.id, drawFuncs(), &pen);
+            replayOutline(it->second, pen);
         }
         if(!pathIsEmpty(path))
             out.paths.push_back({path, span.fill, span.stroke, span.strokeFirst, span.visible});

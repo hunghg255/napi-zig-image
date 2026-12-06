@@ -56,12 +56,14 @@ nhân cho mỗi phép. Đầu vào: `un-optimized.png` (RGBA 1024×681) và
 | giải mã TIFF | 1.41 ms | 1.75 ms | 2.47 ms | |
 | mã hoá BMP | 2.41 ms | 2.77 ms | | 2789498 B (cả hai) |
 | giải mã BMP | **1.86 ms** | 3.37 ms | | |
-| giải mã JXL (lossy, distance 1) | 23.71 ms | 20.23 ms | | |
-| giải mã JXL (lossless) | 148.98 ms | 122.39 ms | | |
-| `fromSvg(debian).rawPixels()` | 15.10 ms | 24.45 ms | 15.15 ms | |
+| giải mã JXL (lossy, distance 1) | **10.88 ms** | 19.60 ms | | |
+| giải mã JXL (lossless) | **40.50 ms** | 123.90 ms | | |
+| `fromSvg(debian).rawPixels()` | **6.60 ms** | 17.20 ms | 15.15 ms | |
 | `fromSvg(debian).png()` | 29.80 ms | 33.92 ms | 25.88 ms | 78143 / 54937 / 83233 B |
 
-libvips dựng sẵn của sharp không hỗ trợ BMP và JPEG XL.
+libvips dựng sẵn của sharp không hỗ trợ BMP và JPEG XL. Các dòng JXL và
+`fromSvg(debian).rawPixels()` được đo lại sau đợt tối ưu (cột zig và rs
+trong cùng một lần chạy).
 
 </details>
 
@@ -108,7 +110,7 @@ Mỗi hàng là độ trễ trung vị của một lần gọi async tại một
 
 | | napi-zig-image (wasm) | @napi-rs/image-wasm32-wasi | napi-zig-image (native) |
 | --- | ---: | ---: | ---: |
-| thông lượng: JPEG → resize(256) → WebP q75, 4 song song | 67.4 ops/s | 63.6 ops/s | 102.7 ops/s |
+| thông lượng: JPEG → resize(256) → WebP q75, 4 song song | **157.4 ops/s** | 108.0 ops/s | 394.3 ops/s |
 
 - Bản này bật SIMD128 (libwebp, Highway / libjxl, các kernel `@Vector` của Zig
   như `resize`); bản của upstream thì không. libaom, mozjpeg và libdeflate

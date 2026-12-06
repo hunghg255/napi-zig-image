@@ -150,7 +150,7 @@ qua.
 
 ## Kích thước, tốc độ và hỗ trợ
 
-Module nặng khoảng 8,6 MB (2,5 MB khi gzip); của upstream là 12,2 MB
+Module nặng khoảng 8,8 MB (2,6 MB khi gzip); của upstream là 12,2 MB
 (4,2 MB). Nó được build với SIMD128 (libwebp, Highway / libjxl và các kernel
 `@Vector` của Zig) và đề xuất exception-handling (setjmp / longjmp trong
 libjpeg, libaom và bộ raster của FreeType), mà mọi engine hỗ trợ luồng wasm
@@ -158,5 +158,5 @@ libjpeg, libaom và bộ raster của FreeType), mà mọi engine hỗ trợ lu�
 tăng được tới 4 GiB.
 
 Nó chậm hơn bản native khoảng 2-4 lần, và ngang hoặc nhanh hơn bản wasm
-của upstream, trừ giải mã PNG và JPEG; xem
+của upstream; xem
 [benchmark WebAssembly](../benchmarks#webassembly).

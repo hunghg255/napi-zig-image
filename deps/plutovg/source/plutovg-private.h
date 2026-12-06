@@ -114,6 +114,11 @@ typedef struct {
     int y;
     int w;
     int h;
+
+    /* napi-zig-image: the rasterizer's cell buffer, kept for the next path
+       rasterized into this span buffer (freed with it, never copied). */
+    void* raster_work;
+    size_t raster_work_size;
 } plutovg_span_buffer_t;
 
 typedef struct {

@@ -23,74 +23,100 @@ pub fn encode(img: Image, msg: *Message) util.EncodeError![]u8 {
         .L8 => .{ 0, 8, 11 },
         else => unreachable,
     };
-    var w = try util.Writer.initCapacity(18 + img.data.len / 2);
-    errdefer w.deinit();
+    const bpp = img.color.bytesPerPixel();
+    const n_px = img.data.len / bpp;
+    // Every packet holds at least one pixel and adds one byte to it.
+    const out = try util.alloc.alloc(u8, 18 + n_px * (bpp + 1));
+    errdefer util.alloc.free(out);
     var header: [18]u8 = @splat(0);
     header[2] = image_type;
     std.mem.writeInt(u16, header[12..14], @intCast(img.width), .little);
     std.mem.writeInt(u16, header[14..16], @intCast(img.height), .little);
     header[16] = alpha_bits + other_bits;
     header[17] = (alpha_bits & 0x0f) | 0x20;
-    try w.write(&header);
+    out[0..18].* = header;
 
-    const bpp = img.color.bytesPerPixel();
     const swap = img.color == .Rgb8 or img.color == .Rgba8;
-    // `run_length_encode`, verbatim.
-    var buf: [max_run * 4]u8 = undefined;
-    var buf_len: usize = 0;
+    var e: Emitter = .{ .out = out, .at = 18, .data = img.data, .bpp = bpp, .swap = swap };
+    // `run_length_encode`, verbatim, with the pixels compared as integers
+    // and the raw packets copied from the image (its buffer always holds
+    // the last `counter` pixels).
     var counter: usize = 0;
-    var prev: ?[4]u8 = null;
+    var prev: u32 = 0;
+    var has_prev = false;
     var rle = true;
     var i: usize = 0;
     while (i < img.data.len) : (i += bpp) {
-        var px: [4]u8 = undefined;
-        @memcpy(px[0..bpp], img.data[i..][0..bpp]);
-        if (swap) std.mem.swap(u8, &px[0], &px[2]);
-        if (prev) |p| {
-            if (std.mem.eql(u8, px[0..bpp], p[0..bpp])) {
+        const px = key(img.data, i, bpp);
+        if (has_prev) {
+            if (px == prev) {
                 if (!rle and counter > 0) {
-                    try w.byte(@intCast(counter - 1));
-                    try w.write(buf[0..buf_len]);
+                    e.raw(i - counter * bpp, counter);
                     counter = 0;
-                    buf_len = 0;
                 }
                 rle = true;
             } else if (rle and counter > 0) {
-                try w.byte(@intCast(0x80 | (counter - 1)));
-                try w.write(p[0..bpp]);
+                e.run(i - bpp, counter);
                 counter = 0;
                 rle = false;
-                buf_len = 0;
             }
         }
         counter += 1;
-        @memcpy(buf[buf_len..][0..bpp], px[0..bpp]);
-        buf_len += bpp;
         if (counter == max_run) {
-            if (rle) {
-                try w.byte(@intCast(0x80 | (counter - 1)));
-                try w.write(prev.?[0..bpp]);
-            } else {
-                try w.byte(@intCast(counter - 1));
-                try w.write(buf[0..buf_len]);
-            }
+            // (In a run, the previous pixel is this one.)
+            if (rle) e.run(i, counter) else e.raw(i + bpp - counter * bpp, counter);
             counter = 0;
             rle = true;
-            buf_len = 0;
         }
         prev = px;
+        has_prev = true;
     }
     if (counter > 0) {
-        if (rle) {
-            try w.byte(@intCast(0x80 | (counter - 1)));
-            try w.write(prev.?[0..bpp]);
-        } else {
-            try w.byte(@intCast(counter - 1));
-            try w.write(buf[0..buf_len]);
-        }
+        if (rle) e.run(img.data.len - bpp, counter) else e.raw(img.data.len - counter * bpp, counter);
     }
-    return w.finish();
+    return util.alloc.realloc(out, e.at) catch out[0..e.at];
 }
+
+/// A pixel's bytes as one integer, for comparisons.
+inline fn key(data: []const u8, i: usize, bpp: usize) u32 {
+    var k: u32 = 0;
+    for (0..bpp) |c| k |= @as(u32, data[i + c]) << @intCast(8 * c);
+    return k;
+}
+
+const Emitter = struct {
+    out: []u8,
+    at: usize,
+    data: []const u8,
+    bpp: usize,
+    swap: bool,
+
+    /// One pixel (BGR(A) order).
+    inline fn pixel(self: *Emitter, i: usize) void {
+        const p = self.data[i..][0..self.bpp];
+        const o = self.out[self.at..][0..self.bpp];
+        @memcpy(o, p);
+        if (self.swap) {
+            o[0] = p[2];
+            o[2] = p[0];
+        }
+        self.at += self.bpp;
+    }
+
+    /// A run of `count` copies of the pixel at `i`.
+    fn run(self: *Emitter, i: usize, count: usize) void {
+        self.out[self.at] = @intCast(0x80 | (count - 1));
+        self.at += 1;
+        self.pixel(i);
+    }
+
+    /// `count` pixels as they are, from `i`.
+    fn raw(self: *Emitter, i: usize, count: usize) void {
+        self.out[self.at] = @intCast(count - 1);
+        self.at += 1;
+        for (0..count) |k| self.pixel(i + k * self.bpp);
+    }
+};
 
 test "tga: run-length packets" {
     var img = try Image.init(5, 1, .L8);

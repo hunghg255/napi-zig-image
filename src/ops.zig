@@ -27,8 +27,13 @@ pub inline fn satCast(comptime T: type, v: anytype) T {
 /// halves away from zero).
 pub inline fn roundCast(comptime T: type, v: anytype) T {
     if (T == f32) return @floatCast(v);
-    return satCast(T, @round(v));
+    return satCast(T, round(v));
 }
+
+const is_wasm = @import("builtin").cpu.arch.isWasm();
+
+pub const round = simd.round;
+pub const clampF = simd.clampF;
 
 pub fn maxValue(comptime T: type) T {
     return if (T == f32) 1.0 else std.math.maxInt(T);
@@ -274,7 +279,7 @@ pub fn huerotate(img: *Image, degrees: i32) void {
                     s[i + c] = if (T == f32) blk: {
                         const v: f32 = @floatCast(out[c]);
                         break :blk if (v < 0) 0 else v;
-                    } else satCast(T, std.math.clamp(out[c], 0, toF64(maxValue(T))));
+                    } else satCast(T, clampF(out[c], 0, toF64(maxValue(T))));
                 }
             }
         },
@@ -390,9 +395,9 @@ pub const BlurArgs = extern struct {
     ok: bool = false,
 };
 
-/// Both blurs (`simd.Kernels.blur`). The f32 paths multiply-add with
-/// `@mulAdd` (a fused multiply-add at every level: the FMA instruction,
-/// or the C library's `fmaf` on baseline x86-64), as upstream does.
+/// Both blurs (`simd.Kernels.blur`). The f32 paths multiply-add as
+/// upstream's binary for the architecture does: fused on AArch64 (see
+/// `fused`), a multiply then an add elsewhere, at every level.
 pub fn blurC(a: *BlurArgs) callconv(.c) void {
     blurRun(a) catch return;
     a.ok = true;
@@ -416,10 +421,10 @@ fn blurRun(a: *const BlurArgs) !void {
                 defer gpa.free(fa);
                 const fb = try gpa.alloc(f32, n_samples);
                 defer gpa.free(fb);
-                for (src, fa) |v, *d| d.* = toF32(v);
+                samplesToF32(T, src, fa);
                 separable(f32, f32, n, fa, fb, width, height, kernel, .row);
                 separable(f32, f32, n, fb, fa, width, height, kernel, .column);
-                for (fa, dst) |v, *d| d.* = roundCast(T, v);
+                f32ToSamples(T, fa, dst);
             } else {
                 const tmp = try gpa.alloc(T, n_samples);
                 defer gpa.free(tmp);
@@ -437,6 +442,36 @@ fn blurRun(a: *const BlurArgs) !void {
             }
         },
     }
+}
+
+/// `d[i] = toF32(s[i])`, a vector at a time.
+fn samplesToF32(comptime T: type, s: []const T, d: []f32) void {
+    const L = 16;
+    var i: usize = 0;
+    if (T != f32) while (i + L <= s.len) : (i += L) {
+        d[i..][0..L].* = simd.toF32(L, T, s[i..][0..L].*);
+    };
+    for (s[i..], d[i..]) |v, *o| o.* = toF32(v);
+}
+
+/// `d[i] = roundCast(T, s[i])`, a vector at a time: the same rounding
+/// (halves away from zero), saturation and NaN to 0.
+fn f32ToSamples(comptime T: type, s: []const f32, d: []T) void {
+    const L = 16;
+    const V = @Vector(L, f32);
+    var i: usize = 0;
+    if (T != f32) while (i + L <= s.len) : (i += L) {
+        const v: V = s[i..][0..L].*;
+        const t = @trunc(v);
+        const f = v - t;
+        const one: V = @splat(1);
+        const zero: V = @splat(0);
+        var r = t + @select(f32, f >= @as(V, @splat(0.5)), one, zero) - @select(f32, f <= @as(V, @splat(-0.5)), one, zero);
+        r = @select(f32, r == r, r, zero);
+        r = @min(@max(r, zero), @as(V, @splat(@floatFromInt(std.math.maxInt(T)))));
+        d[i..][0..L].* = @as(@Vector(L, T), @intFromFloat(r));
+    };
+    for (s[i..], d[i..]) |v, *o| o.* = roundCast(T, v);
 }
 
 const Pass = enum { row, column };
@@ -468,10 +503,9 @@ fn separable(comptime T: type, comptime K: type, comptime n: usize, src: []const
                 var acc: V = loadV(A, L, T, row[s..][0..L]) * @as(V, @splat(hc));
                 for (0..half) |i| {
                     const d = (half - i) * n;
-                    const sum = loadV(A, L, T, row[s - d ..][0..L]) + loadV(A, L, T, row[s + d ..][0..L]);
-                    acc = if (A == f32) @mulAdd(V, sum, @as(V, @splat(kernel[i])), acc) else acc + sum * @as(V, @splat(kernel[i]));
+                    acc = tap(T, A, L, acc, row[s - d ..][0..L], row[s + d ..][0..L], kernel[i]);
                 }
-                inline for (0..L) |k| out[s + k] = store(T, A, acc[k]);
+                storeV(T, A, L, out[s..][0..L], acc);
             }
             while (s < w * n) : (s += 1) out[s] = rowSample(T, K, A, n, row, w, s / n, s % n, kernel);
         },
@@ -487,10 +521,9 @@ fn separable(comptime T: type, comptime K: type, comptime n: usize, src: []const
                     for (0..half) |i| {
                         const ya = clampIndex(@as(isize, @intCast(y)) + @as(isize, @intCast(i)) - @as(isize, @intCast(half)), h);
                         const yb = clampIndex(@as(isize, @intCast(y)) + @as(isize, @intCast(half)) - @as(isize, @intCast(i)), h);
-                        const sum = loadV(A, L, T, src[ya * stride + x ..][0..L]) + loadV(A, L, T, src[yb * stride + x ..][0..L]);
-                        acc = if (A == f32) @mulAdd(V, sum, @as(V, @splat(kernel[i])), acc) else acc + sum * @as(V, @splat(kernel[i]));
+                        acc = tap(T, A, L, acc, src[ya * stride + x ..][0..L], src[yb * stride + x ..][0..L], kernel[i]);
                     }
-                    inline for (0..L) |k| out[x + k] = store(T, A, acc[k]);
+                    storeV(T, A, L, out[x..][0..L], acc);
                 }
                 while (x < stride) : (x += 1) {
                     var acc: A = widen(A, center[x]) * hc;
@@ -518,6 +551,21 @@ inline fn rowSample(comptime T: type, comptime K: type, comptime A: type, compti
     return store(T, A, acc);
 }
 
+/// One pair of taps: `acc + k * (a + b)`.
+inline fn tap(comptime T: type, comptime A: type, comptime L: usize, acc: @Vector(L, A), a: *const [L]T, b: *const [L]T, k: A) @Vector(L, A) {
+    const V = @Vector(L, A);
+    if (T == u8 and A == u32) {
+        // The sum of two u8 and the Q15 weight fit u16: a widening u16
+        // multiply (one instruction per four lanes on WebAssembly).
+        const x: @Vector(L, u16) = @as(@Vector(L, u8), a.*);
+        const y: @Vector(L, u16) = @as(@Vector(L, u8), b.*);
+        const k16: @Vector(L, u16) = @splat(@intCast(k));
+        return acc + @as(V, x + y) * @as(V, k16);
+    }
+    const sum = loadV(A, L, T, a) + loadV(A, L, T, b);
+    return if (A == f32 and fused) @mulAdd(V, sum, @as(V, @splat(k)), acc) else acc + sum * @as(V, @splat(k));
+}
+
 inline fn loadV(comptime A: type, comptime L: usize, comptime T: type, s: *const [L]T) @Vector(L, A) {
     const v: @Vector(L, T) = s.*;
     return if (A == T) v else if (A == f32) @floatFromInt(v) else @intCast(v);
@@ -529,8 +577,28 @@ inline fn widen(comptime A: type, v: anytype) A {
 }
 
 inline fn mulAcc(comptime A: type, acc: A, s: A, k: A) A {
-    if (A == f32) return @mulAdd(f32, s, k, acc);
+    if (A == f32 and fused) return @mulAdd(f32, s, k, acc);
     return acc + s * k;
+}
+
+/// Whether the f32 blur fuses its multiply-adds, as upstream's does where
+/// image-rs (`multiply_accumulate`) knows at compile time that the CPU has
+/// FMA: on AArch64, and not in upstream's x86-64 (baseline) and wasm32
+/// binaries.
+const fused = @import("builtin").cpu.arch == .aarch64;
+
+/// `store` of a vector of accumulators (whole vectors where the
+/// arithmetic is integer, or f32 kept as is).
+inline fn storeV(comptime T: type, comptime A: type, comptime L: usize, out: *[L]T, acc: @Vector(L, A)) void {
+    if (A == f32 and T != f32) {
+        inline for (0..L) |k| out[k] = store(T, A, acc[k]);
+    } else if (A == f32) {
+        out.* = acc;
+    } else {
+        const max: @Vector(L, A) = @splat(std.math.maxInt(T));
+        const v: @Vector(L, T) = @intCast(@min((acc + @as(@Vector(L, A), @splat(1 << 14))) >> @splat(15), max));
+        out.* = v;
+    }
 }
 
 inline fn store(comptime T: type, comptime A: type, v: A) T {
@@ -556,7 +624,22 @@ pub fn unsharpen(gpa: std.mem.Allocator, src: Image, sigma: f32, threshold: i32)
             const max: i64 = if (T == f32) 1 else std.math.maxInt(T);
             const a = src.samples(T);
             const b = out.samples(T);
-            for (a, b) |c, *d| {
+            var start: usize = 0;
+            if (T != f32) {
+                // The same in i32 lanes (the samples and their differences fit).
+                const L = 16;
+                const I = @Vector(L, i32);
+                const thr: I = @splat(threshold);
+                while (start + L <= a.len) : (start += L) {
+                    const ic: I = @as(@Vector(L, T), a[start..][0..L].*);
+                    const id: I = @as(@Vector(L, T), b[start..][0..L].*);
+                    const diff = ic - id;
+                    const sharp = std.math.clamp(ic + diff, @as(I, @splat(0)), @as(I, @splat(@intCast(max))));
+                    const r = @select(i32, @as(I, @intCast(@abs(diff))) > thr, sharp, ic);
+                    b[start..][0..L].* = @as(@Vector(L, T), @intCast(r));
+                }
+            }
+            for (a[start..], b[start..]) |c, *d| {
                 const ic: i64 = if (T == f32) satCast(i32, c) else c;
                 const id: i64 = if (T == f32) satCast(i32, d.*) else d.*;
                 const diff = ic - id;

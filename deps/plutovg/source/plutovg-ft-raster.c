@@ -58,11 +58,9 @@
 #include "plutovg-ft-raster.h"
 #include "plutovg-ft-math.h"
 
-#include <setjmp.h>
-
-#define pvg_ft_setjmp   setjmp
-#define pvg_ft_longjmp  longjmp
-#define pvg_ft_jmp_buf  jmp_buf
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #include <stddef.h>
 
@@ -77,8 +75,15 @@ typedef ptrdiff_t  PVG_FT_PtrDist;
 #include <stdlib.h>
 #include <limits.h>
 
-#define PVG_FT_MINIMUM_POOL_SIZE (1024 * 8)
-#define PVG_FT_MAXIMUM_POOL_SIZE (1024 * 1024 * 8)
+/* napi-zig-image: the cells of a band are a dense array (cover and area */
+/* per pixel, with a bitmap of the cells in use) instead of FreeType's    */
+/* sorted linked lists in a small pool. Finding a cell was a walk along   */
+/* its row, slow on wide paths such as a line of text, and a full pool    */
+/* split the band and decomposed the outline again for each half. A band  */
+/* now holds up to this many cells (1 MB: a band touches few pages, and   */
+/* a line of text fits in one); the cells, and so the spans, are the same */
+/* as before.                                                              */
+#define PVG_FT_BAND_CELLS (1L << 16)
 
 #define RAS_ARG   PWorker  worker
 #define RAS_ARG_  PWorker  worker,
@@ -139,20 +144,16 @@ PVG_FT_END_STMNT
   typedef long   TPos;     /* sub-pixel coordinate              */
   typedef long   TArea ;   /* cell areas, coordinate products   */
 
+  typedef struct  TCell_
+  {
+    TArea  area;
+    int    cover;
+
+  } TCell;
+
   /* maximal number of gray spans in a call to the span callback */
 #define PVG_FT_MAX_GRAY_SPANS  256
 
-
-  typedef struct TCell_*  PCell;
-
-  typedef struct  TCell_
-  {
-    int    x;
-    int    cover;
-    TArea  area;
-    PCell  next;
-
-  } TCell;
 
 
   typedef struct  TWorker_
@@ -166,8 +167,6 @@ PVG_FT_END_STMNT
     int     cover;
     int     invalid;
 
-    PCell   cells;
-    PVG_FT_PtrDist     max_cells;
     PVG_FT_PtrDist     num_cells;
 
     TPos    x,  y;
@@ -180,20 +179,17 @@ PVG_FT_END_STMNT
 
     PVG_FT_Span     gray_spans[PVG_FT_MAX_GRAY_SPANS];
     int         num_gray_spans;
-    int         skip_spans;
 
     PVG_FT_Raster_Span_Func  render_span;
     void*                render_span_data;
 
-    int  band_size;
-    int  band_shoot;
+    void**     work;
+    size_t*    work_size;
 
-    pvg_ft_jmp_buf  jump_buffer;
-
-    void*       buffer;
-    long        buffer_size;
-
-    PCell*     ycells;
+    TCell*     cells;     /* ycount rows of row_cells; column 0 is x = -1 */
+    uint64_t*  used;      /* ycount rows of row_words bits */
+    long       row_cells;
+    long       row_words;
     TPos       ycount;
   } TWorker, *PWorker;
 
@@ -203,15 +199,8 @@ PVG_FT_END_STMNT
   /* Initialize the cells table.                                           */
   /*                                                                       */
   static void
-  gray_init_cells( RAS_ARG_ void*  buffer,
-                            long   byte_size )
+  gray_init_cells( RAS_ARG )
   {
-    ras.buffer      = buffer;
-    ras.buffer_size = byte_size;
-
-    ras.ycells      = (PCell*) buffer;
-    ras.cells       = NULL;
-    ras.max_cells   = 0;
     ras.num_cells   = 0;
     ras.area        = 0;
     ras.cover       = 0;
@@ -267,55 +256,36 @@ PVG_FT_END_STMNT
   /*                                                                       */
   /* Record the current cell in the table.                                 */
   /*                                                                       */
-  static PCell
-  gray_find_cell( RAS_ARG )
-  {
-    PCell  *pcell, cell;
-    TPos    x = ras.ex;
-
-
-    if ( x > ras.count_ex )
-      x = ras.count_ex;
-
-    pcell = &ras.ycells[ras.ey];
-    for (;;)
-    {
-      cell = *pcell;
-      if ( cell == NULL || cell->x > x )
-        break;
-
-      if ( cell->x == x )
-        goto Exit;
-
-      pcell = &cell->next;
-    }
-
-    if ( ras.num_cells >= ras.max_cells )
-      pvg_ft_longjmp( ras.jump_buffer, 1 );
-
-    cell        = ras.cells + ras.num_cells++;
-    cell->x     = x;
-    cell->area  = 0;
-    cell->cover = 0;
-
-    cell->next  = *pcell;
-    *pcell      = cell;
-
-  Exit:
-    return cell;
-  }
-
-
   static void
   gray_record_cell( RAS_ARG )
   {
     if ( ras.area | ras.cover )
     {
-      PCell  cell = gray_find_cell( RAS_VAR );
+      TPos       x = ras.ex;
+      long       col, index;
+      uint64_t*  word;
+      uint64_t   bit;
 
 
-      cell->area  += ras.area;
-      cell->cover += ras.cover;
+      if ( x > ras.count_ex )
+        x = ras.count_ex;
+
+      col   = (long)x + 1;
+      index = (long)ras.ey * ras.row_cells + col;
+      word  = ras.used + (long)ras.ey * ras.row_words + ( col >> 6 );
+      bit   = (uint64_t)1 << ( col & 63 );
+      if ( *word & bit )
+      {
+        ras.cells[index].area  += ras.area;
+        ras.cells[index].cover += ras.cover;
+      }
+      else
+      {
+        *word                   |= bit;
+        ras.cells[index].area    = ras.area;
+        ras.cells[index].cover   = ras.cover;
+      }
+      ras.num_cells++;
     }
   }
 
@@ -1243,7 +1213,6 @@ PVG_FT_END_STMNT
     {
       PVG_FT_Span*  span;
       int       count;
-      int       skip;
 
       /* see whether we can add this span to the current list */
       count = ras.num_gray_spans;
@@ -1259,16 +1228,9 @@ PVG_FT_END_STMNT
 
       if ( count >= PVG_FT_MAX_GRAY_SPANS )
       {
-        if ( ras.render_span && count > ras.skip_spans )
-        {
-          skip = ras.skip_spans > 0 ? ras.skip_spans : 0;
-          ras.render_span( ras.num_gray_spans - skip,
-                           ras.gray_spans + skip,
-                           ras.render_span_data );
-        }
+        if ( ras.render_span )
+          ras.render_span( count, ras.gray_spans, ras.render_span_data );
 
-        ras.skip_spans -= ras.num_gray_spans;
-        /* ras.render_span( span->y, ras.gray_spans, count ); */
         ras.num_gray_spans = 0;
 
         span  = ras.gray_spans;
@@ -1298,27 +1260,43 @@ PVG_FT_END_STMNT
 
     for ( yindex = 0; yindex < ras.ycount; yindex++ )
     {
-      PCell   cell  = ras.ycells[yindex];
-      TCoord  cover = 0;
-      TCoord  x     = 0;
+      uint64_t*  used   = ras.used + (long)yindex * ras.row_words;
+      TCell*     cells  = ras.cells + (long)yindex * ras.row_cells;
+      TCoord     cover  = 0;
+      TCoord     x      = 0;
+      long       w;
 
 
-      for ( ; cell != NULL; cell = cell->next )
+      /* the cells of the row, from left to right (and cleared) */
+      for ( w = 0; w < ras.row_words; w++ )
       {
-        TArea  area;
+        uint64_t  bits = used[w];
 
 
-        if ( cell->x > x && cover != 0 )
-          gray_hline( RAS_VAR_ x, yindex, cover * ( ONE_PIXEL * 2 ),
-                      cell->x - x );
+        if ( bits == 0 )
+          continue;
+        used[w] = 0;
+        do
+        {
+          long    col    = w * 64 + __builtin_ctzll( bits );
+          TCoord  cell_x = (TCoord)( col - 1 );
+          TArea   area;
 
-        cover += cell->cover;
-        area   = cover * ( ONE_PIXEL * 2 ) - cell->area;
 
-        if ( area != 0 && cell->x >= 0 )
-          gray_hline( RAS_VAR_ cell->x, yindex, area, 1 );
+          bits &= bits - 1;
 
-        x = cell->x + 1;
+          if ( cell_x > x && cover != 0 )
+            gray_hline( RAS_VAR_ x, yindex, cover * ( ONE_PIXEL * 2 ),
+                        cell_x - x );
+
+          cover += cells[col].cover;
+          area   = cover * ( ONE_PIXEL * 2 ) - cells[col].area;
+
+          if ( area != 0 && cell_x >= 0 )
+            gray_hline( RAS_VAR_ cell_x, yindex, area, 1 );
+
+          x = cell_x + 1;
+        } while ( bits );
       }
 
       if ( ras.count_ex > x && cover != 0 )
@@ -1621,27 +1599,12 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
     return ErrRaster_Invalid_Outline;
   }
 
-  typedef struct  TBand_
-  {
-    TPos  min, max;
-
-  } TBand;
-
   static int
   gray_convert_glyph_inner( RAS_ARG )
   {
-    volatile int  error = 0;
-
-    if ( pvg_ft_setjmp( ras.jump_buffer ) == 0 )
-    {
-      error = PVG_FT_Outline_Decompose( &ras.outline, &ras );
-      if ( !ras.invalid )
-        gray_record_cell( RAS_VAR );
-    }
-    else
-    {
-      error = ErrRaster_Memory_Overflow;
-    }
+    int  error = PVG_FT_Outline_Decompose( &ras.outline, &ras );
+    if ( !ras.invalid )
+      gray_record_cell( RAS_VAR );
 
     return error;
   }
@@ -1650,12 +1613,8 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
   static int
   gray_convert_glyph( RAS_ARG )
   {
-    TBand            bands[40];
-    TBand* volatile  band;
-    int volatile     n, num_bands;
-    TPos volatile    min, max, max_y;
-    PVG_FT_BBox*      clip;
-    int              skip;
+    TPos          min, max, max_y;
+    PVG_FT_BBox*  clip;
 
     ras.num_gray_spans = 0;
 
@@ -1699,124 +1658,87 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
     ras.count_ex = ras.max_ex - ras.min_ex;
     ras.count_ey = ras.max_ey - ras.min_ey;
 
-    /* set up vertical bands */
-    num_bands = (int)( ( ras.max_ey - ras.min_ey ) / ras.band_size );
-    if ( num_bands == 0 )
-      num_bands = 1;
-    if ( num_bands >= 39 )
-      num_bands = 39;
-
-    ras.band_shoot = 0;
-
-    min   = ras.min_ey;
-    max_y = ras.max_ey;
-
-    for ( n = 0; n < num_bands; n++, min = max )
+    /* set up vertical bands: as many rows as PVG_FT_BAND_CELLS cells hold */
     {
-      max = min + ras.band_size;
-      if ( n == num_bands - 1 || max > max_y )
-        max = max_y;
+      long  row_cells = (long)ras.count_ex + 2;
+      long  row_words = ( row_cells + 63 ) >> 6;
+      long  rows      = PVG_FT_BAND_CELLS / row_cells;
+      void* cells;
 
-      bands[0].min = min;
-      bands[0].max = max;
-      band         = bands;
 
-      while ( band >= bands )
+      if ( rows < 1 )
+        rows = 1;
+      if ( rows > ras.count_ey )
+        rows = ras.count_ey;
+
+      ras.row_cells = row_cells;
+      ras.row_words = row_words;
+      /* One block: the bitmap (cleared here, and by each sweep), then the */
+      /* cells (written before they are read: not cleared).               */
       {
-        TPos  bottom, top, middle;
-        int   error;
+        size_t  used_bytes = (size_t)( rows * row_words ) * sizeof ( uint64_t );
+        size_t  size       = used_bytes + (size_t)( rows * row_cells ) * sizeof ( TCell );
 
+
+        if ( ras.work && *ras.work_size >= size )
+          cells = *ras.work;
+        else
         {
-          PCell  cells_max;
-          int    yindex;
-          int    cell_start, cell_end, cell_mod;
-
-
-          ras.ycells = (PCell*)ras.buffer;
-          ras.ycount = band->max - band->min;
-
-          cell_start = sizeof ( PCell ) * ras.ycount;
-          cell_mod   = cell_start % sizeof ( TCell );
-          if ( cell_mod > 0 )
-            cell_start += sizeof ( TCell ) - cell_mod;
-
-          cell_end  = ras.buffer_size;
-          cell_end -= cell_end % sizeof( TCell );
-
-          cells_max = (PCell)( (char*)ras.buffer + cell_end );
-          ras.cells = (PCell)( (char*)ras.buffer + cell_start );
-          if ( ras.cells >= cells_max )
-            goto ReduceBands;
-
-          ras.max_cells = (int)(cells_max - ras.cells);
-          if ( ras.max_cells < 2 )
-            goto ReduceBands;
-
-          for ( yindex = 0; yindex < ras.ycount; yindex++ )
-            ras.ycells[yindex] = NULL;
+          cells = malloc( size );
+          if ( cells == NULL )
+            return ErrRaster_OutOfMemory;
+          if ( ras.work )
+          {
+            free( *ras.work );
+            *ras.work      = cells;
+            *ras.work_size = size;
+          }
         }
+        memset( cells, 0, used_bytes );
+        ras.used   = (uint64_t*)cells;
+        ras.cells  = (TCell*)( (char*)cells + used_bytes );
+      }
 
+      min   = ras.min_ey;
+      max_y = ras.max_ey;
+
+      for ( ; min < max_y; min = max )
+      {
+        max = min + rows;
+        if ( max > max_y )
+          max = max_y;
+
+        ras.ycount    = max - min;
         ras.num_cells = 0;
         ras.invalid   = 1;
-        ras.min_ey    = band->min;
-        ras.max_ey    = band->max;
-        ras.count_ey  = band->max - band->min;
+        ras.min_ey    = min;
+        ras.max_ey    = max;
+        ras.count_ey  = max - min;
 
-        error = gray_convert_glyph_inner( RAS_VAR );
-
-        if ( !error )
+        if ( gray_convert_glyph_inner( RAS_VAR ) )
         {
-          gray_sweep( RAS_VAR);
-          band--;
-          continue;
-        }
-        else if ( error != ErrRaster_Memory_Overflow )
+          if ( !ras.work )
+            free( cells );
           return 1;
-
-      ReduceBands:
-        /* render pool overflow; we will reduce the render band by half */
-        bottom = band->min;
-        top    = band->max;
-        middle = bottom + ( ( top - bottom ) >> 1 );
-
-        /* This is too complex for a single scanline; there must */
-        /* be some problems.                                     */
-        if ( middle == bottom )
-        {
-          return ErrRaster_OutOfMemory;
         }
 
-        if ( bottom-top >= ras.band_size )
-          ras.band_shoot++;
-
-        band[1].min = bottom;
-        band[1].max = middle;
-        band[0].min = middle;
-        band[0].max = top;
-        band++;
+        gray_sweep( RAS_VAR );
       }
+
+      if ( !ras.work )
+        free( cells );
     }
 
-    if ( ras.render_span && ras.num_gray_spans > ras.skip_spans )
-    {
-        skip = ras.skip_spans > 0 ? ras.skip_spans : 0;
-        ras.render_span( ras.num_gray_spans - skip,
-                         ras.gray_spans + skip,
-                         ras.render_span_data );
-    }
-
-    ras.skip_spans -= ras.num_gray_spans;
-
-    if ( ras.band_shoot > 8 && ras.band_size > 16 )
-      ras.band_size = ras.band_size / 2;
+    if ( ras.render_span && ras.num_gray_spans > 0 )
+      ras.render_span( ras.num_gray_spans, ras.gray_spans,
+                       ras.render_span_data );
 
     return 0;
   }
 
 
   static int
-  gray_raster_render( RAS_ARG_ void* buffer, long buffer_size,
-                      const PVG_FT_Raster_Params*  params )
+  gray_raster_render( RAS_ARG_ const PVG_FT_Raster_Params*  params )
   {
     const PVG_FT_Outline*  outline    = (const PVG_FT_Outline*)params->source;
     if ( outline == NULL )
@@ -1853,15 +1775,14 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
       ras.clip_box.yMax =  (1 << 23) - 1;
     }
 
-    gray_init_cells( RAS_VAR_ buffer, buffer_size );
+    gray_init_cells( RAS_VAR );
 
     ras.outline   = *outline;
-    ras.num_cells = 0;
-    ras.invalid   = 1;
-    ras.band_size = (int)(buffer_size / (long)(sizeof(TCell) * 8));
 
     ras.render_span      = (PVG_FT_Raster_Span_Func)params->gray_spans;
     ras.render_span_data = params->user;
+    ras.work             = params->work;
+    ras.work_size        = params->work_size;
 
     return gray_convert_glyph( RAS_VAR );
   }
@@ -1869,26 +1790,8 @@ void PVG_FT_Outline_Get_CBox(const PVG_FT_Outline* outline, PVG_FT_BBox* acbox)
   void
   PVG_FT_Raster_Render(const PVG_FT_Raster_Params *params)
   {
-      char stack[PVG_FT_MINIMUM_POOL_SIZE];
-      size_t length = PVG_FT_MINIMUM_POOL_SIZE;
-
       TWorker worker;
-      worker.skip_spans = 0;
-      int rendered_spans = 0;
-      int error = gray_raster_render(&worker, stack, length, params);
-      while(error == ErrRaster_OutOfMemory) {
-          length *= 2;
-          if(length > PVG_FT_MAXIMUM_POOL_SIZE)
-              break;
-          void* heap = malloc(length);
-          if(heap == NULL)
-              break;
-          if(worker.skip_spans < 0)
-              rendered_spans += -worker.skip_spans;
-          worker.skip_spans = rendered_spans;
-          error = gray_raster_render(&worker, heap, length, params);
-          free(heap);
-      }
+      gray_raster_render(&worker, params);
   }
 
 /* END */

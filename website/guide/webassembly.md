@@ -151,7 +151,7 @@ build: 329 tests pass.
 
 ## Size, speed and support
 
-The module is about 8.6 MB (2.5 MB gzipped); upstream's is 12.2 MB
+The module is about 8.8 MB (2.6 MB gzipped); upstream's is 12.2 MB
 (4.2 MB). It is built with SIMD128 (libwebp, Highway / libjxl and the Zig
 `@Vector` kernels) and the exception-handling proposal (setjmp / longjmp
 in libjpeg, libaom and FreeType's rasterizer), which every engine with wasm
@@ -159,5 +159,5 @@ threads supports: Node.js 22+, Chrome 95+, Firefox 100+, Safari 16.4+. Its
 memory grows up to 4 GiB.
 
 It runs about 2-4× slower than the native build, and on par with or faster
-than upstream's wasm build except for PNG and JPEG decoding; see the
+than upstream's wasm build; see the
 [WebAssembly benchmarks](../benchmarks#webassembly).

@@ -9,6 +9,8 @@
 void plutovg_span_buffer_init(plutovg_span_buffer_t* span_buffer)
 {
     plutovg_array_init(span_buffer->spans);
+    span_buffer->raster_work = NULL;
+    span_buffer->raster_work_size = 0;
     plutovg_span_buffer_reset(span_buffer);
 }
 
@@ -43,6 +45,9 @@ void plutovg_span_buffer_reset(plutovg_span_buffer_t* span_buffer)
 void plutovg_span_buffer_destroy(plutovg_span_buffer_t* span_buffer)
 {
     plutovg_array_destroy(span_buffer->spans);
+    free(span_buffer->raster_work);
+    span_buffer->raster_work = NULL;
+    span_buffer->raster_work_size = 0;
 }
 
 void plutovg_span_buffer_copy(plutovg_span_buffer_t* span_buffer, const plutovg_span_buffer_t* source)
@@ -189,7 +194,21 @@ static void ft_outline_destroy(PVG_FT_Outline* outline)
     free(outline);
 }
 
-#define FT_COORD(x) (PVG_FT_Pos)(roundf(x * 64))
+/* napi-zig-image: roundf(v * 64) without the libm call (one per coordinate
+   of every point). Below 2^23 in magnitude, the truncation and the fraction
+   are exact, and a fraction of at least one half rounds away from zero, as
+   roundf does; larger values (already integers) and NaN go to roundf. */
+static inline PVG_FT_Pos ft_coord(float v)
+{
+    v *= 64;
+    if(!(v > -8388608.f && v < 8388608.f))
+        return (PVG_FT_Pos)(roundf(v));
+    int i = (int)v;
+    float f = v - (float)i;
+    return (PVG_FT_Pos)(i + (f >= 0.5f) - (f <= -0.5f));
+}
+
+#define FT_COORD(x) ft_coord(x)
 static void ft_outline_move_to(PVG_FT_Outline* ft, float x, float y)
 {
     ft->points[ft->n_points].x = FT_COORD(x);
@@ -380,6 +399,8 @@ void plutovg_rasterize(plutovg_span_buffer_t* span_buffer, const plutovg_path_t*
     params.gray_spans = spans_generation_callback;
     params.user = span_buffer;
     params.source = outline;
+    params.work = &span_buffer->raster_work;
+    params.work_size = &span_buffer->raster_work_size;
     if(clip_rect) {
         params.flags |= PVG_FT_RASTER_FLAG_CLIP;
         params.clip_box.xMin = (PVG_FT_Pos)clip_rect->x;

@@ -1,7 +1,8 @@
 # Benchmarks
 
 Two scripts, both comparing against `@napi-rs/image@1.16.0` and `sharp`
-(and `svg-fidelity.mjs`, the SVG rendering comparison, below):
+(and `svg.mjs` and `svg-fidelity.mjs`, the SVG rendering speed and
+fidelity comparisons, below):
 
 - `bench.mjs`: a port of upstream's `bench/bench.mjs`. It measures the
   throughput of a whole pipeline (decode, EXIF rotate, resize, encode), with
@@ -35,12 +36,12 @@ node bench/micro.mjs # BENCH_TIME=ms per measurement (default 2000), BENCH_FILTE
 
 | Suite | napi-zig-image | @napi-rs/image | sharp |
 | --- | ---: | ---: | ---: |
-| webp: `with-exif.jpg` → rotate → resize(225) → webp(75) | **313 ops/s** | 231 ops/s | 141 ops/s |
-| jpeg: `with-exif.jpg` → rotate → resize(225) → jpeg(75) | **901 ops/s** | 417 ops/s | 178 ops/s |
-| avif: `with-exif.jpg` → rotate → resize(225) → avif(q70, 4:2:0) | 15 ops/s | 16 ops/s | 7 ops/s |
-| png: 1024x681 RGBA PNG → fastResize(256) → png | **448 ops/s** | 308 ops/s | 126 ops/s |
+| webp: `with-exif.jpg` → rotate → resize(225) → webp(75) | **337 ops/s** | 251 ops/s | 134 ops/s |
+| jpeg: `with-exif.jpg` → rotate → resize(225) → jpeg(75) | **833 ops/s** | 389 ops/s | 214 ops/s |
+| avif: `with-exif.jpg` → rotate → resize(225) → avif(q70, 4:2:0) | 16 ops/s | 16 ops/s | 8 ops/s |
+| png: 1024x681 RGBA PNG → fastResize(256) → png | **467 ops/s** | 362 ops/s | 158 ops/s |
 
-### Per operation (`micro.mjs`, `BENCH_TIME=2000`, median)
+### Per operation (`micro.mjs`, `BENCH_TIME=1500`, median)
 
 Inputs are `test/fixtures/un-optimized.png` (1024x681 RGBA) and
 `test/fixtures/un-optimized.jpg` (1024x678 RGB). The AVIF, TIFF and BMP
@@ -48,26 +49,63 @@ inputs are that PNG encoded by `@napi-rs/image` with default options.
 
 | Operation | napi-zig-image | @napi-rs/image | sharp | Output size (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| decode PNG | 6.49 ms | 7.18 ms | 9.85 ms | |
-| decode JPEG | 4.90 ms | 5.34 ms | 12.01 ms | |
-| resize Lanczos3 → 256 (`resize`) | **3.94 ms** | 9.03 ms | 7.62 ms | |
-| resize Lanczos3 → 256 (`fastResize`) | 2.96 ms | 3.07 ms | 7.07 ms | |
-| encode PNG (default options) | **29.88 ms** | 36.63 ms | 35.39 ms | 1222088 / 1218839 / 1220643 B |
-| encode JPEG q90 | **7.63 ms** | 17.51 ms | 9.07 ms | 182155 / 233156 / 182137 B |
-| encode WebP q90 | 70.27 ms | 59.80 ms | 79.69 ms | 150666 B (all) |
-| encode WebP lossless | 241.25 ms | 220.23 ms | 282.73 ms | 689076 / 689076 / 689410 B |
-| encode AVIF (default options: q80, speed 5, 4:4:4) | 1168.90 ms | 1092.55 ms | 4129.07 ms | 154047 / 153913 / 122565 B |
-| decode AVIF | 37.81 ms | 37.40 ms | 51.51 ms | |
-| encode TIFF | 1.84 ms | 1.44 ms | 6.61 ms (LZW) | 2789614 / 2789614 / 132336 B |
-| decode TIFF | 1.41 ms | 1.75 ms | 2.47 ms | |
-| encode BMP | 2.41 ms | 2.77 ms | (no BMP) | 2789498 B (both) |
-| decode BMP | **1.86 ms** | 3.37 ms | (no BMP) | |
-| decode JXL (lossy, distance 1)¹ | 23.71 ms | 20.23 ms | (no JXL) | |
-| decode JXL (lossless)¹ | 148.98 ms | 122.39 ms | (no JXL) | |
+| decode PNG | 5.90 ms | 5.42 ms | 8.86 ms | |
+| decode JPEG | 4.61 ms | 5.30 ms | 13.01 ms | |
+| resize Lanczos3 → 256 (`resize`) | **3.48 ms** | 8.71 ms | 6.88 ms | |
+| resize Lanczos3 → 256 (`fastResize`) | **2.09 ms** | 2.98 ms | 7.19 ms | |
+| encode PNG (default options) | **29.92 ms** | 34.73 ms | 33.55 ms | 1222088 / 1218839 / 1220643 B |
+| encode JPEG q90 | **6.82 ms** | 21.33 ms | 10.09 ms | 182155 / 233156 / 182137 B |
+| encode WebP q90 | 68.10 ms | 70.92 ms | 71.75 ms | 150666 B (all) |
+| encode WebP lossless | 235.81 ms | 234.18 ms | 306.53 ms | 689076 / 689076 / 689410 B |
+| encode AVIF (default options: q80, speed 5, 4:4:4) | 1027.99 ms | 1056.83 ms | 4093.15 ms | 154047 / 153913 / 122565 B |
+| decode AVIF | 38.05 ms | 35.14 ms | 48.93 ms | |
+| encode TIFF | 1.80 ms | 1.42 ms | 5.27 ms (LZW) | 2789614 / 2789614 / 132336 B |
+| decode TIFF | **1.01 ms** | 1.44 ms | 2.49 ms | |
+| encode BMP | 2.49 ms | 2.32 ms | (no BMP) | 2789498 B (both) |
+| decode BMP | **1.66 ms** | 2.46 ms | (no BMP) | |
+| encode ICO (256x170, PNG entry) | 0.44 ms | 0.46 ms | (no ICO) | 84919 B (both) |
+| decode JXL (lossy, distance 1)¹ | **10.21 ms** | 17.86 ms | (no JXL) | |
+| decode JXL (lossless)¹ | **39.51 ms** | 122.31 ms | (no JXL) | |
 
 ¹ The inputs are `bench/un-optimized-d1.jxl` and
 `bench/un-optimized-lossless.jxl`, the PNG fixture encoded by libjxl 0.7's
 encoder at effort 7. sharp's prebuilt libvips has no JPEG XL support.
+libjxl decodes on a pool of up to 8 threads here (one decode at a time);
+jxl-rs decodes on one.
+
+### Before / after the performance pass on the codecs and WebAssembly
+
+Commit 7542ba1 ("before") against this round ("after"), both portable
+`linux-x64-gnu` binaries, measured back to back, twice, on the same VM;
+the medians are averaged. The upstream column comes from the "after" runs.
+Outputs that were byte-identical to upstream still are; ICO and PNG with
+`CompressionType.Fast` now are too.
+
+| Operation | before | after | @napi-rs/image |
+| --- | ---: | ---: | ---: |
+| decode JXL (lossy, d1) | 22.67 ms | **10.88 ms** | 19.60 ms |
+| decode JXL (lossless) | 129.67 ms | **40.47 ms** | 123.87 ms |
+| encode ICO (256x170) | 1.16 ms, 77475 B | **0.48 ms**, 84919 B | 0.43 ms, 84919 B |
+| `pngSync({ compressionType: Fast })` (256x170, `pngSync` loop) | 0.96 ms | **0.31 ms** | 0.31 ms |
+| `pngQuantize` (defaults) | 651.6 ms | 582.3 ms | 912.4 ms |
+| `pngQuantize` `maxQuality: 75` | 576.3 ms | 558.0 ms | 826.4 ms |
+| encode TIFF | 1.76 ms | 1.66 ms | 1.06 ms |
+| encode BMP | 2.37 ms | 2.06 ms | 1.82 ms |
+| decode TIFF | 1.26 ms | 1.19 ms | 1.40 ms |
+| decode BMP | 1.51 ms | 1.48 ms | 2.52 ms |
+| decode PNG | 6.35 ms | 6.60 ms | 6.48 ms |
+| decode JPEG | 4.85 ms | 5.04 ms | 5.25 ms |
+| bench.mjs png suite | 463 ops/s | 467 ops/s | 362 ops/s |
+
+The PNG and JPEG decode, quantizer, TIFF and BMP differences are within
+the noise; the native changes of this round are the JXL thread pool and
+fdeflate. TIFF and BMP encodes stay behind upstream by about 0.3-0.6 ms:
+the time is mostly page faults of the 2.8 MB input copy and output
+(`process.resourceUsage().minorPageFault`: about 850 per encode here, 250
+upstream), which depend on how glibc's malloc trims and reuses its arenas
+for each library's allocation pattern, not on the encoder. The linux-x64
+binary grew from 14,235,832 to 14,389,128 bytes (+153 KB, mostly the C
+codecs at `-O3`).
 
 ### Before / after the run-time SIMD dispatch round
 
@@ -116,10 +154,60 @@ anti-aliased edges have more distinct values than tiny-skia's, so the PNG
 is larger (upstream's own pixels encode to about 53 KB here).
 
 Text is laid out the way usvg lays it out (HarfBuzz shaping); that costs
-about as much as upstream's layout (1-2 ms for 15 lines of text), but
-plutovg fills the many small glyph curves more slowly than tiny-skia: 15
-lines of 14 px text at 1600x1200 take about 75-80 ms here against 40-45 ms
-upstream (as before the text port: the rasterization did not change).
+about as much as upstream's layout (1-2 ms for 15 lines of text). Glyphs
+used to be the slow part (FreeType's rasterizer kept a band's cells in
+sorted lists and split the band when a line of text overflowed its pool);
+see `svg.mjs` below for the current numbers.
+
+### SVG rendering (`svg.mjs`, `BENCH_TIME=2000`, median)
+
+`bench/svg.mjs` times one `Transformer.fromSvg(svg).rawPixelsSync()` (or
+`.pngSync()`) at a time on synthetic pages, natively or, with `--wasm`, the
+async calls of the WebAssembly builds. `SVG_LOGOS=<dir>` adds the
+google-meet logo (a 1000x1000 blur) and a pass over a logo corpus,
+`RESVG_TESTS=<dir>` passes over resvg's test directories.
+
+```sh
+node bench/svg.mjs          # BENCH_TIME, BENCH_FILTER=regex, BENCH_ADDON=<a .node to measure instead>
+node bench/svg.mjs --wasm   # BENCH_ADDON=<a napi-zig-image.wasm32-wasi-threads.cjs>
+```
+
+"Before" is 7542ba1, "after" the rasterizer, blending, filter and
+conversion work of the SVG performance round (every file of resvg's test
+suite and of the icons corpus renders to the same bytes as before). The
+upstream column is from the "after" run; it moved by up to 15% between
+runs.
+
+| Case (native, portable linux-x64 binary) | before | after | @napi-rs/image |
+| --- | ---: | ---: | ---: |
+| Debian logo (1600x1600) `.png()` | 19.81 ms | 19.33 ms | 28.03 ms |
+| Debian logo (1600x1600) raw | 9.38 ms | 6.60 ms | 17.16 ms |
+| text page: 15 lines of 14 px (1600x1200) | 73.75 ms | **10.19 ms** | 26.95 ms |
+| text page: mixed styles (1600x1200) | 67.39 ms | **14.96 ms** | 67.81 ms |
+| large canvas: 300 shapes (4000x3000) | 164.35 ms | 151.90 ms | 298.69 ms |
+| filters: blur 40 + drop shadows (2000x2000) | 1433.07 ms | **402.15 ms** | 1282.28 ms |
+| google-meet logo (blur 1000x1000) | 108.47 ms | **35.04 ms** | 109.08 ms |
+
+| Case (WebAssembly, one process per case) | before | after | @napi-rs/image-wasm32-wasi |
+| --- | ---: | ---: | ---: |
+| Debian logo (1600x1600) `.png()` | 40.96 ms | 35.25 ms | 60.90 ms |
+| Debian logo (1600x1600) raw | 19.33 ms | 14.34 ms | 47.08 ms |
+| large canvas: 300 shapes (4000x3000) | 283.10 ms | 197.02 ms | 607.37 ms |
+| filters: blur 40 + drop shadows (2000x2000) | 1634.75 ms | **504.72 ms** | 2775.73 ms |
+| google-meet logo (blur 1000x1000) | 166.49 ms | **68.30 ms** | 288.41 ms |
+
+- The text pages are left out of the wasm table: neither wasm build has
+  fonts (WASI has no system fonts), so both draw only the background.
+- `--wasm` runs each case in its own process (as above): in one long
+  process both wasm builds run out of their 4 GB memory, because Node.js
+  does not know about the memory the wasm side holds for each
+  `Transformer` and collects them too late.
+- What changed: plutovg's rasterizer keeps a band's cells in a dense array
+  with a bitmap of the cells in use (reused within a canvas); source-over
+  of solid colors and of gradient / image rows works on 8 pixels at a
+  time; the filters' box and IIR blurs read memory in order on vectors;
+  the color-space conversion and the conversion to straight RGBA use
+  tables; a text element's glyph outlines are read from the font once.
 
 ### Optimizers (`micro.mjs`, `BENCH_TIME=1500`, median)
 
@@ -132,11 +220,11 @@ transcode.
 
 | Operation | napi-zig-image | @napi-rs/image | sharp | Output size (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| `losslessCompressPng` | **284.30 ms** | 391.02 ms | 297.36 ms | 893539 / 893539 / 1024318 B |
-| `pngQuantize` (defaults) | 654.93 ms | 917.03 ms | 618.05 ms | 288650 / 288650 / 314832 B |
-| `pngQuantize` `maxQuality: 75` | **621.85 ms** | 951.09 ms | 680.26 ms | 262547 / 262547 / 315675 B |
-| `compressJpeg` (lossless) | **59.03 ms** | 79.91 ms | | 186301 / 186301 B |
-| `compressJpeg` `quality: 75` | 43.42 ms | **24.20 ms** | 72.20 ms | 65613 / 102088 / 65603 B |
+| `losslessCompressPng` | **304.11 ms** | 386.54 ms | 278.64 ms | 893539 / 893539 / 1024318 B |
+| `pngQuantize` (defaults) | 637.87 ms | 1183.19 ms | 582.48 ms | 288650 / 288650 / 314832 B |
+| `pngQuantize` `maxQuality: 75` | **632.60 ms** | 881.28 ms | 675.86 ms | 262547 / 262547 / 315675 B |
+| `compressJpeg` (lossless) | 55.45 ms | 53.10 ms | | 186301 / 186301 B |
+| `compressJpeg` `quality: 75` | 41.55 ms | **17.89 ms** | 56.63 ms | 65613 / 102088 / 65603 B |
 
 ### Notes
 
@@ -146,13 +234,15 @@ transcode.
   smaller at the same quality number); this port sets upstream's SSIM tune,
   so times and sizes are close to upstream's. Decoding is libaom here and
   dav1d upstream; the pixels are identical.
-- **JPEG XL** is libjxl 0.13 here (one thread, SSE2/SSE4/AVX2 picked at
-  run time) and jxl-rs 0.8 upstream, which decodes on one thread too. The
-  lossy (VarDCT) file decodes about 15-40% slower here (run to run); libjxl's
-  AVX-512 target and `-O3` made no measurable difference, so its
-  entropy decoding and render pipeline are simply slower than jxl-rs'. The
-  pixels are identical for the lossless file and within 1 level for the
-  lossy one.
+- **JPEG XL** is libjxl 0.13 here (SSE2/SSE4/AVX2 picked at run time) and
+  jxl-rs 0.8 upstream, which decodes on one thread. libjxl gets a thread
+  pool (`src/jxl_runner.zig`, up to 7 workers besides the caller, used by
+  one decode at a time; the output does not depend on the thread count), so
+  one decode at a time is 2-3x faster than upstream. On one thread (when
+  several decodes run at once, or on WebAssembly) the lossy (VarDCT) file
+  decodes about 15-40% slower than jxl-rs: libjxl's entropy decoding and
+  render pipeline are slower. The pixels are identical for the lossless
+  file and within 1 level for the lossy one.
 - **TIFF and BMP** here are uncompressed 2.8 MB files: the time is mostly
   memory traffic (allocating, filling and copying the image out to a
   `Buffer`), so it depends on whether fresh pages are faulted in. A
@@ -176,7 +266,9 @@ transcode.
 - **resize** (image-rs' filter path) is byte-identical to upstream and is
   faster thanks to the vectorised vertical pass.
 - **PNG encode** uses libdeflate level 6 (upstream: miniz_oxide level 6
-  through flate2), so the bytes differ slightly. Its lazy matcher indexes
+  through flate2), so the bytes differ slightly. `CompressionType.Fast`
+  (and the PNG inside an ICO) is a port of fdeflate, as upstream's png
+  crate uses, with byte-identical output. Its lazy matcher indexes
   only the last 48 positions of a match of the maximum length (a small
   addition to the vendored libdeflate, enabled by the PNG encoder only):
   long runs (flat or transparent areas) no longer cost one hash insertion
@@ -243,33 +335,65 @@ npm run build:wasm
 node --no-warnings bench/wasm.mjs   # BENCH_TIME=ms per measurement (default 2000), BENCH_FILTER=regex
 ```
 
-Same machine and caveats as above (4 vCPUs, Node 22.23, `BENCH_TIME=1500`).
+Same machine and caveats as above (4 vCPUs, Node 22.23, `BENCH_TIME=1500`,
+the average of two runs).
 The AVIF input is the PNG fixture encoded by this package (q70, speed 8),
 the WebP input the same at q90.
 
 | Operation | napi-zig-image (wasm) | @napi-rs/image-wasm32-wasi | napi-zig-image (native) |
 | --- | ---: | ---: | ---: |
-| decode PNG | 14.14 ms | **10.16 ms** | 6.74 ms |
-| decode JPEG | 14.16 ms | **8.54 ms** | 5.27 ms |
-| decode WebP | **24.35 ms** | 63.42 ms | 11.33 ms |
-| decode AVIF | **89.63 ms** | 122.25 ms | 28.84 ms |
-| resize Lanczos3 to 256 | **21.78 ms** | 27.12 ms | 4.67 ms |
-| encode PNG | **43.05 ms** | 68.65 ms | 46.61 ms |
-| encode JPEG q90 | **20.31 ms** | 47.62 ms | 7.72 ms |
-| encode WebP q90 | 202.95 ms | 213.53 ms | 66.89 ms |
-| encode AVIF q70 speed 8 | 707.10 ms | 755.96 ms | 210.31 ms |
-| `fromSvg` (Debian logo, 1600x1600) to PNG | 82.07 ms | **65.85 ms** | 49.29 ms |
-| `losslessCompressPng` | 747.90 ms | 777.06 ms | 281.50 ms |
-| throughput: JPEG → resize(256) → WebP q75, 4 in flight | 67.4 ops/s | 63.6 ops/s | 102.7 ops/s |
+| decode PNG | 9.03 ms | 9.20 ms | 6.01 ms |
+| decode JPEG | 8.09 ms | 8.33 ms | 4.72 ms |
+| decode WebP | **16.32 ms** | 22.53 ms | 10.97 ms |
+| decode AVIF | **57.03 ms** | 89.23 ms | 32.79 ms |
+| resize Lanczos3 to 256 | **8.21 ms** | 9.76 ms | 3.41 ms |
+| encode PNG | **36.20 ms** | 44.24 ms | 27.46 ms |
+| encode JPEG q90 | **13.84 ms** | 22.88 ms | 5.78 ms |
+| encode WebP q90 | 149.84 ms | 147.16 ms | 60.19 ms |
+| encode AVIF q70 speed 8 | 577.12 ms | 599.65 ms | 112.91 ms |
+| `fromSvg` (Debian logo, 1600x1600) to PNG | **28.23 ms** | 46.35 ms | 21.20 ms |
+| `losslessCompressPng` | **553.04 ms** | 671.66 ms | 277.24 ms |
+| `pngQuantize` | **1586.48 ms** | 2345.81 ms | 589.95 ms |
+| throughput: JPEG → resize(256) → WebP q75, 4 in flight | **157.4 ops/s** | 108.0 ops/s | 394.3 ops/s |
+
+Before / after this round (commit 7542ba1 against this one, the same
+script, two runs each, averaged; the upstream column is from the "after"
+runs):
+
+| Operation | before | after | @napi-rs/image-wasm32-wasi |
+| --- | ---: | ---: | ---: |
+| decode PNG | 9.54 ms | 9.03 ms | 9.20 ms |
+| decode JPEG | 9.43 ms | **8.09 ms** | 8.33 ms |
+| resize Lanczos3 to 256 | 18.37 ms | **8.21 ms** | 9.76 ms |
+| encode PNG | 37.45 ms | 36.20 ms | 44.24 ms |
+| `fromSvg` (Debian logo) to PNG | 30.21 ms | 28.23 ms | 46.35 ms |
+| `pngQuantize` | 2523.57 ms | **1586.48 ms** | 2345.81 ms |
+| throughput, 4 in flight | 112.9 ops/s | **157.4 ops/s** | 108.0 ops/s |
+
+The earlier table here had PNG and JPEG decoding at 14 ms against 8.5-10
+ms upstream; measured again now, with the current script, 7542ba1 decodes
+both in about 9.5 ms, so most of that gap was the measurement. This round
+adds the SIMD128 Adler-32 and JPEG IDCT / color
+conversion, and takes the 128-bit multiplies and libm calls out of the
+quantizer. `blur(3)` went from 23.5 to 13.5 ms and `huerotate(90)` from
+14.6 to 8.4 ms (`sweep.mjs`, `BENCH_WASM=1`). The module grew from
+8,611,836 to 8,744,512 bytes (2,512,332 to 2,540,168 gzipped).
 
 - The wasm build has SIMD128 on (libwebp, Highway / libjxl, the Zig
   `@Vector` kernels such as `resize`); upstream's is built without it.
-  libaom, mozjpeg and libdeflate have no wasm SIMD and run their C code.
-- **JPEG decode** is mozjpeg's C IDCT here (its SIMD is x86 / Arm only) and
-  zune-jpeg upstream, which is faster on wasm. **PNG decode** is slower
-  too; the native build is on par with upstream.
+  libaom has no wasm SIMD and runs its C code; mozjpeg's IDCT and color
+  conversion and libdeflate's Adler-32 have SIMD128 versions here.
+- **JPEG decode** is mozjpeg with SIMD128 versions of its accurate IDCT
+  and YCbCr → RGB conversion (`src/c/jsimd_wasm.c`, the same integer
+  arithmetic as the C code, so the same pixels; mozjpeg's own SIMD is
+  x86 / Arm only); upstream is zune-jpeg. **PNG decode** is libdeflate
+  with a SIMD128 Adler-32 (`src/adler32.zig`); most of the remaining time
+  is libdeflate's inflate.
+- These numbers are from the codec round only; the SVG round (see
+  `svg.mjs` above) was measured separately and brings `fromSvg` to about
+  29 ms on its own.
 - `losslessCompressPng` (and `pngQuantize`) use one thread per call on
   wasm (a wasm thread is a JS worker; the pool's threads run the calls);
   natively they use every core.
-- Binary size: 8.6 MB (2.5 MB gzipped) here against 12.2 MB (4.2 MB
+- Binary size: 8.8 MB (2.6 MB gzipped) here against 12.2 MB (4.2 MB
   gzipped) upstream.

@@ -20,6 +20,7 @@
 #define PLUTOVG_FT_RASTER_H
 
 #include "plutovg-ft-types.h"
+#include <stddef.h>
 
 /*************************************************************************/
 /*                                                                       */
@@ -410,6 +411,11 @@ typedef struct  PVG_FT_Raster_Params_
     PVG_FT_SpanFunc          gray_spans;
     void*                   user;
     PVG_FT_BBox              clip_box;
+
+    /* napi-zig-image: a buffer for the cells, reused from one call to the */
+    /* next (grown with malloc; the caller frees it). NULL: one per call.  */
+    void**                  work;
+    size_t*                 work_size;
 
 } PVG_FT_Raster_Params;
 

@@ -4,6 +4,7 @@
 //! are stored as Q14 integers, so every platform computes the same values.
 
 const std = @import("std");
+const simd = @import("simd.zig");
 
 pub const OkLab = struct { l: i32, a: i32, b: i32 };
 
@@ -52,7 +53,7 @@ const linear_to_srgb8_lut: [65536]u8 = blk: {
 };
 
 pub inline fn linearToSrgb8(lin: f32) u8 {
-    const q: usize = @intFromFloat(@round(std.math.clamp(lin, 0.0, 1.0) * 65535.0));
+    const q: usize = @intFromFloat(simd.round(simd.clampF(lin, 0.0, 1.0) * 65535.0));
     return linear_to_srgb8_lut[q];
 }
 
@@ -68,7 +69,7 @@ fn cbrt(x: f64) f64 {
 }
 
 inline fn quantize(v: f32) i32 {
-    return @intFromFloat(std.math.clamp(@round(v * scale), 0.0, scale));
+    return @intFromFloat(simd.clampF(simd.round(v * scale), 0.0, scale));
 }
 
 pub fn fromRgb(r: u8, g: u8, b: u8) OkLab {

@@ -169,6 +169,34 @@ fn xgetbv() u32 {
 
 // --- helpers for the kernels ---------------------------------------------------------
 
+/// Whether every lane of `v` is `c`. On WebAssembly LLVM gathers a mask of
+/// more than 16 lanes bit by bit; there the vector is first folded to 16
+/// lanes (one `any_true`).
+pub inline fn allEqual(comptime n: usize, v: @Vector(n, u8), c: u8) bool {
+    if (comptime !builtin.cpu.arch.isWasm() or n <= 16) return @reduce(.And, v == @as(@Vector(n, u8), @splat(c)));
+    var x: [n]u8 = v ^ @as(@Vector(n, u8), @splat(c));
+    comptime var len = n;
+    inline while (len > 16) : (len /= 2) {
+        const h = len / 2;
+        const lo: @Vector(h, u8) = x[0..h].*;
+        const hi: @Vector(h, u8) = x[h..len].*;
+        x[0..h].* = lo | hi;
+    }
+    const folded: @Vector(16, u8) = x[0..16].*;
+    return @reduce(.And, folded == @as(@Vector(16, u8), @splat(0)));
+}
+
+/// `@floatFromInt` of u8 / u16 lanes. On WebAssembly LLVM converts such
+/// lanes one by one (it folds a widening to i32 back into an unsigned
+/// conversion that SIMD128 lacks); there the lanes are widened and placed
+/// in the mantissa of 2^23 instead, which gives the same exact values.
+pub inline fn toF32(comptime n: usize, comptime T: type, v: @Vector(n, T)) @Vector(n, f32) {
+    if (comptime !builtin.cpu.arch.isWasm() or T == f32) return @floatFromInt(v);
+    comptime std.debug.assert(@bitSizeOf(T) <= 16);
+    const bits = @as(@Vector(n, u32), v) | @as(@Vector(n, u32), @splat(0x4B00_0000));
+    return @as(@Vector(n, f32), @bitCast(bits)) - @as(@Vector(n, f32), @splat(8388608.0));
+}
+
 /// `pmaddwd`: lane `i` is `a[2i] * b[2i] + a[2i + 1] * b[2i + 1]`, in i32.
 pub inline fn madd(comptime n: usize, a: @Vector(2 * n, i16), b: @Vector(2 * n, i16)) @Vector(n, i32) {
     // (The LLVM intrinsics need the LLVM backend: Zig's own x86-64 backend
@@ -181,6 +209,8 @@ pub inline fn madd(comptime n: usize, a: @Vector(2 * n, i16), b: @Vector(2 * n, 
         if (comptime hasX86(.avx2) and n % 8 == 0) return maddChunks(n, 8, a, b);
         if (comptime n % 4 == 0) return maddChunks(n, 4, a, b);
     }
+    // WebAssembly SIMD128: `i32x4.dot_i16x8_s`, the same operation.
+    if (comptime is_wasm_simd and n % 4 == 0) return maddChunks(n, 4, a, b);
     return maddGeneric(n, a, b);
 }
 
@@ -205,7 +235,13 @@ extern fn @"llvm.x86.sse2.pmadd.wd"(@Vector(8, i16), @Vector(8, i16)) @Vector(4,
 extern fn @"llvm.x86.avx2.pmadd.wd"(@Vector(16, i16), @Vector(16, i16)) @Vector(8, i32);
 extern fn @"llvm.x86.avx512.pmaddw.d.512"(@Vector(32, i16), @Vector(32, i16)) @Vector(16, i32);
 
+extern fn @"llvm.wasm.dot"(@Vector(8, i16), @Vector(8, i16)) @Vector(4, i32);
+
+const is_wasm_simd = builtin.cpu.arch.isWasm() and builtin.zig_backend == .stage2_llvm and
+    std.Target.wasm.featureSetHas(builtin.cpu.features, .simd128);
+
 inline fn maddNative(comptime m: usize, a: @Vector(2 * m, i16), b: @Vector(2 * m, i16)) @Vector(m, i32) {
+    if (is_wasm_simd) return @"llvm.wasm.dot"(a, b);
     return switch (m) {
         4 => @"llvm.x86.sse2.pmadd.wd"(a, b),
         8 => @"llvm.x86.avx2.pmadd.wd"(a, b),
@@ -242,4 +278,28 @@ test "madd matches the scalar formula" {
             try std.testing.expectEqual(e, g[i]);
         }
     }
+}
+
+const is_wasm = builtin.cpu.arch.isWasm();
+
+/// `@round` (halves away from zero). WebAssembly has no such instruction
+/// (`nearest` rounds halves to even) and LLVM calls `roundf` there; a
+/// truncation and two compares give the same value for every input
+/// (`v - @trunc(v)` is exact). Elsewhere `@round` as is.
+pub inline fn round(v: anytype) @TypeOf(v) {
+    if (!is_wasm) return @round(v);
+    const t = @trunc(v);
+    const d = v - t;
+    return if (d >= 0.5) t + 1 else if (d <= -0.5) t - 1 else t;
+}
+
+/// `std.math.clamp(v, lo, hi)` of a float with `lo <= hi`, for a result
+/// that is then converted to an integer. On WebAssembly `@min` / `@max` of
+/// floats are calls to `fminf` / `fmaxf` (the instructions propagate NaN);
+/// these compares give the same value (a NaN `v` gives `hi`, as
+/// `@max(lo, @min(v, hi))` does), up to the sign of a zero.
+pub inline fn clampF(v: anytype, lo: @TypeOf(v), hi: @TypeOf(v)) @TypeOf(v) {
+    if (!is_wasm) return std.math.clamp(v, lo, hi);
+    const m = if (v < hi) v else hi;
+    return if (m > lo) m else lo;
 }

@@ -42,7 +42,7 @@ phase 2: AVIF and the image-rs formats; phase 3: SVG).
 | Encode and decode HEIC (`heic(HeicConfig)`), macOS and Windows only | the OS codec: ImageIO / CoreGraphics on macOS, WIC on Windows (`src/heic*.zig`); other platforms fail with upstream's message |
 | Decode TIFF (strips, tiles, planar; none / LZW / PackBits / Deflate / JPEG / CCITT Group 4; predictors; gray 1/8/16, RGB(A) 8/16/32F, CMYK) | Zig port of the `tiff` crate (`src/formats/tiff.zig`); JPEG strips and tiles through mozjpeg, Group 4 through a Zig port of the fax crate (`src/formats/fax.zig`) |
 | Decode BMP (1-32 bits, bitfields, RLE4/8), ICO (PNG and BMP entries), PNM (P1-P7), DDS (DXT1/3/5), Radiance HDR | Zig ports of image-rs' codecs (`src/formats/`) |
-| Encode BMP, ICO, TIFF, PNM (PAM), TGA (`bmp()`, `ico()`, `tiff()`, `pnm()`, `tga()`) | Zig, byte-identical to upstream (ICO: same header, see below) |
+| Encode BMP, ICO, TIFF, PNM (PAM), TGA (`bmp()`, `ico()`, `tiff()`, `pnm()`, `tga()`) | Zig, byte-identical to upstream |
 | `Transformer.fromSvg(input, background)` (SVG and svgz) | lunasvg + plutovg, behind a Zig port of usvg's parsing and size rules (see [SVG](#svg)) |
 | `rawPixels()`, `Transformer.fromRgbaPixels()` | yes |
 | `metadata()`, `rotate()`, `grayscale()`, `invert()`, `adjustContrast()`, `brighten()`, `huerotate()`, `opacity()`, `crop()` | yes, in Zig with `@Vector` |
@@ -83,9 +83,11 @@ Nothing at the moment: every feature of the API is ported.
   libaom 3.11 for encoding, dav1d for decoding, libavif 1.0). Decoding is
   bit-exact (both are conforming AV1 decoders); encoded files differ by a
   few bytes.
-- **ICO** entries are PNG, as upstream, but encoded with this port's PNG
-  encoder (fast settings), so the payload is not byte-identical; the header
-  and the decoded pixels are the same.
+- **PNG encoding** with `CompressionType.Fast`, and the PNG inside an
+  ICO, is compressed as upstream's png crate does it, with a port of
+  fdeflate (`src/fdeflate.zig`), so those files are byte-identical. The
+  `Default` and `Best` levels use libdeflate (upstream: miniz_oxide), so
+  their bytes differ slightly.
 - **Formats upstream does not decode** (GIF, OpenEXR, Farbfeld, QOI, and
   TGA, which image-rs never detects) fail with upstream's message, and
   `farbfeld()` fails as upstream's does.
@@ -104,7 +106,10 @@ Nothing at the moment: every feature of the API is ported.
   inverse XYB / colour pipeline, so they can differ by much more (up to
   ~5000 of 65535 on saturated PQ colours); against libjxl's own `djxl` this
   port is the closer one. The error messages after the
-  "Decode jxl image failed: " prefix are libjxl's, not jxl-rs'.
+  "Decode jxl image failed: " prefix are libjxl's, not jxl-rs'. A decode
+  runs on a pool of up to 8 threads (one decode at a time; the others run
+  on their own thread, as upstream's always does); the pixels do not depend
+  on the thread count.
 - **HEIC** goes through the same OS APIs as upstream; the frameworks / COM
   interfaces are loaded at run time (dlopen on macOS, vtables on Windows),
   so cross-compiling needs no SDK.
@@ -196,13 +201,23 @@ configuration with the fonts of resvg's test suite and its aliases (see
 `test/svg-parity.test.mjs` checks sizes, errors and backgrounds exactly and
 a set of drawings with the metric above.
 
+**Speed** (`bench/svg.mjs`, median of one render at a time, on a shared
+4-vCPU VM where runs vary by 10-20%; details in `bench/README.md`):
+
+| Case | napi-zig-image | @napi-rs/image | wasm | upstream's wasm |
+| --- | ---: | ---: | ---: | ---: |
+| Debian logo (1600x1600), raw pixels | 6.6 ms | 17.2 ms | 14.3 ms | 47.1 ms |
+| 15 lines of 14 px text (1600x1200) | 10.2 ms | 27.0 ms | (no fonts) | (no fonts) |
+| 300 shapes, gradients, dashes (4000x3000) | 152 ms | 299 ms | 197 ms | 607 ms |
+| blur 40 + drop shadows (2000x2000) | 402 ms | 1282 ms | 505 ms | 2776 ms |
+| google-meet logo (a large blur, 1000x1000) | 35 ms | 109 ms | 68 ms | 288 ms |
+
 **Known differences** (where the resvg suite differs most):
 
 - **Filters** follow resvg (every `fe*` primitive, filter regions,
   `primitiveUnits`, `color-interpolation-filters`, the CSS filter
   functions), and so do `mix-blend-mode`, `isolation`, `transform-origin`
-  and `context-fill` / `context-stroke`. A large blur costs what it costs
-  upstream (the google-meet logo renders in about 140 ms on both).
+  and `context-fill` / `context-stroke`.
 - **Images**: `<image>` and `feImage` load PNG, JPEG, GIF (stb_image),
   WebP (libwebp) and SVG, from a data URL or a file path (relative to the
   working directory, as upstream); a nested SVG can only load data URLs,
@@ -272,14 +287,13 @@ The differences:
 - `compressJpeg`, `losslessCompressPng` and `pngQuantize` work (upstream
   skips their tests on wasm).
 
-The module is 8.6 MB (2.5 MB gzipped; upstream's is 12.2 MB). It is built
+The module is 8.8 MB (2.6 MB gzipped; upstream's is 12.2 MB). It is built
 with SIMD128 (libwebp, Highway / libjxl and the Zig `@Vector` kernels) and
-the exception-handling proposal (setjmp / longjmp in libjpeg, libaom and
-FreeType's rasterizer), which every engine with wasm threads supports
+the exception-handling proposal (setjmp / longjmp in libjpeg and libaom),
+which every engine with wasm threads supports
 (Node.js 22+, this package's minimum; Chrome 95+, Firefox 100+, Safari 16.4+); its memory grows
 up to 4 GiB. Speed is about 2-4x below the native build, and on par with
-or faster than upstream's wasm build except for PNG and JPEG decoding
-(`bench/README.md`).
+or faster than upstream's wasm build (`bench/README.md`).
 
 How it is built, and the napi-zig 1.22 / Zig 0.17.1 problems worked around:
 

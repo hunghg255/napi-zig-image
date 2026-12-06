@@ -205,7 +205,7 @@ pub fn render(input: []const u8, background: ?[]const u8, failure: *Failure) err
     };
     // plutovg's pixels: premultiplied ARGB32 in native byte order.
     const px: u32 = @as(u32, bg[3]) << 24 | @as(u32, bg[0]) << 16 | @as(u32, bg[1]) << 8 | bg[2];
-    @memset(std.mem.bytesAsSlice(u32, img.data), px);
+    fill32(std.mem.bytesAsSlice(u32, img.data), px);
 
     nzi_svg_render(lunadoc, img.data.ptr, @intCast(raster.width), @intCast(raster.height), raster.scale);
     toStraightRgba(img.data);
@@ -230,19 +230,69 @@ fn premultiply(c: color.Color) [4]u8 {
     return out;
 }
 
+/// `@memset` of 32-bit pixels: a byte memset when the four bytes are equal
+/// (a transparent background), else 16 pixels per store.
+fn fill32(pixels: []align(1) u32, px: u32) void {
+    if (px == (px & 0xff) *% 0x01010101) {
+        @memset(std.mem.sliceAsBytes(pixels), @truncate(px));
+        return;
+    }
+    const N = 16;
+    const v: @Vector(N, u32) = @splat(px);
+    var i: usize = 0;
+    while (i + N <= pixels.len) : (i += N) pixels[i..][0..N].* = v;
+    @memset(pixels[i..], px);
+}
+
 /// Premultiplied native-endian ARGB32 to straight RGBA8, with tiny-skia's
 /// `demultiply` rounding.
 fn toStraightRgba(data: []u8) void {
+    const pixels = std.mem.bytesAsSlice(u32, data);
+    var start: usize = 0;
+    if (comptime @import("builtin").cpu.arch.endian() == .little) {
+        // Eight pixels at a time while they are all opaque or transparent
+        // (most of a picture): R and B swap places, transparent is zero.
+        const N = 8;
+        const V = @Vector(N, u32);
+        const swap = struct {
+            inline fn f(v: V) V {
+                return (v & @as(V, @splat(0xff00ff00))) | ((v >> @splat(16)) & @as(V, @splat(0xff))) | ((v & @as(V, @splat(0xff))) << @splat(16));
+            }
+        }.f;
+        while (start + N <= pixels.len) : (start += N) {
+            const v: V = pixels[start..][0..N].*;
+            // (the common cases first, with one reduction each)
+            if (@reduce(.And, v) >= 0xff000000) {
+                pixels[start..][0..N].* = swap(v);
+                continue;
+            }
+            if (@reduce(.Or, v) < 0x01000000) {
+                pixels[start..][0..N].* = @splat(0);
+                continue;
+            }
+            const a = v >> @splat(24);
+            // alpha + 1 is 256 or 1 (low byte 0 or 1) only for 255 and 0
+            if (!@reduce(.And, ((a +% @as(V, @splat(1))) & @as(V, @splat(0xff))) <= @as(V, @splat(1)))) {
+                toStraightRgbaScalar(data[start * 4 ..][0 .. N * 4]);
+                continue;
+            }
+            pixels[start..][0..N].* = @select(u32, a == @as(V, @splat(0)), @as(V, @splat(0)), swap(v));
+        }
+    }
+    toStraightRgbaScalar(data[start * 4 ..]);
+}
+
+fn toStraightRgbaScalar(data: []u8) void {
     for (std.mem.bytesAsSlice(u32, data), 0..) |p, i| {
         const a: u8 = @truncate(p >> 24);
         var r: u8 = @truncate(p >> 16);
         var g: u8 = @truncate(p >> 8);
         var b: u8 = @truncate(p);
         if (a != 255 and a != 0) {
-            const af: f64 = @as(f64, @floatFromInt(a)) / 255.0;
-            r = demul(r, af);
-            g = demul(g, af);
-            b = demul(b, af);
+            const row = &demul_table[a];
+            r = row[r];
+            g = row[g];
+            b = row[b];
         } else if (a == 0) {
             r = 0;
             g = 0;
@@ -251,6 +301,18 @@ fn toStraightRgba(data: []u8) void {
         data[i * 4 ..][0..4].* = .{ r, g, b, a };
     }
 }
+
+/// `demul(v, a / 255)` for every alpha and channel (64 KB): a semi-transparent
+/// picture (a gradient with stop-opacity) is three divisions per pixel otherwise.
+const demul_table: [256][256]u8 = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var t: [256][256]u8 = undefined;
+    for (0..256) |a| {
+        const af: f64 = @as(f64, @floatFromInt(a)) / 255.0;
+        for (0..256) |v| t[a][v] = if (a == 0) 0 else demul(@intCast(v), af);
+    }
+    break :blk t;
+};
 
 fn demul(v: u8, a: f64) u8 {
     const x = @as(f64, @floatFromInt(v)) / a + 0.5;
@@ -272,6 +334,43 @@ test "RustF32" {
         .{ 1.5e10, "15000000000" }, .{ 0.1, "0.1" },         .{ 3.4028235e38, "340282350000000000000000000000000000000" },
     };
     for (cases) |c| try std.testing.expectEqualStrings(c[1], try std.fmt.bufPrint(&buf, "{f}", .{RustF32{ .v = c[0] }}));
+}
+
+test "toStraightRgba: the vector path gives the scalar results" {
+    var prng = std.Random.DefaultPrng.init(42);
+    const r = prng.random();
+    var a: [4 * 203]u8 align(4) = undefined;
+    for (std.mem.bytesAsSlice(u32, &a), 0..) |*p, i| {
+        // runs of opaque and transparent pixels, with some edges
+        const alpha: u32 = switch ((i / 16) % 4) {
+            0 => 255,
+            1 => 0,
+            2 => if (i % 5 == 0) r.int(u8) else 255,
+            else => r.int(u8),
+        };
+        const c = r.int(u32) & 0xffffff;
+        const ch = [3]u32{ c & 0xff, (c >> 8) & 0xff, (c >> 16) & 0xff };
+        p.* = alpha << 24 | @min(ch[2], alpha) << 16 | @min(ch[1], alpha) << 8 | @min(ch[0], alpha);
+    }
+    var b = a;
+    toStraightRgba(&a);
+    toStraightRgbaScalar(&b);
+    try std.testing.expectEqualSlices(u8, &b, &a);
+}
+
+test "demul_table" {
+    for (1..255) |a| {
+        const af: f64 = @as(f64, @floatFromInt(a)) / 255.0;
+        for (0..256) |v| try std.testing.expectEqual(demul(@intCast(v), af), demul_table[a][v]);
+    }
+}
+
+test "fill32" {
+    var a: [37]u32 = undefined;
+    for ([_]u32{ 0, 0xffffffff, 0xff336699, 0x80402010 }) |px| {
+        fill32(&a, px);
+        for (a) |p| try std.testing.expectEqual(px, p);
+    }
 }
 
 test "rasterSize" {

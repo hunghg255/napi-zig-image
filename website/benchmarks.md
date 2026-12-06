@@ -58,12 +58,14 @@ the AVIF, TIFF and BMP inputs are that PNG encoded by @napi-rs/image.
 | decode TIFF | 1.41 ms | 1.75 ms | 2.47 ms | |
 | encode BMP | 2.41 ms | 2.77 ms | | 2789498 B (both) |
 | decode BMP | **1.86 ms** | 3.37 ms | | |
-| decode JXL (lossy, distance 1) | 23.71 ms | 20.23 ms | | |
-| decode JXL (lossless) | 148.98 ms | 122.39 ms | | |
-| `fromSvg(debian).rawPixels()` | 15.10 ms | 24.45 ms | 15.15 ms | |
+| decode JXL (lossy, distance 1) | **10.88 ms** | 19.60 ms | | |
+| decode JXL (lossless) | **40.50 ms** | 123.90 ms | | |
+| `fromSvg(debian).rawPixels()` | **6.60 ms** | 17.20 ms | 15.15 ms | |
 | `fromSvg(debian).png()` | 29.80 ms | 33.92 ms | 25.88 ms | 78143 / 54937 / 83233 B |
 
-sharp's prebuilt libvips has no BMP and no JPEG XL support.
+sharp's prebuilt libvips has no BMP and no JPEG XL support. The JXL rows
+and `fromSvg(debian).rawPixels()` were measured again after the
+performance round (zig and rs columns from the same run).
 
 </details>
 
@@ -112,7 +114,7 @@ reference. Each row is the median latency of one async call at a time.
 
 | | napi-zig-image (wasm) | @napi-rs/image-wasm32-wasi | napi-zig-image (native) |
 | --- | ---: | ---: | ---: |
-| throughput: JPEG → resize(256) → WebP q75, 4 in flight | 67.4 ops/s | 63.6 ops/s | 102.7 ops/s |
+| throughput: JPEG → resize(256) → WebP q75, 4 in flight | **157.4 ops/s** | 108.0 ops/s | 394.3 ops/s |
 
 - This build has SIMD128 on (libwebp, Highway / libjxl, the Zig `@Vector`
   kernels such as `resize`); upstream's is built without it. libaom,
