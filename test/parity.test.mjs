@@ -144,6 +144,25 @@ test('PNG encoding is lossless for every filter and compression', () => {
   }
 })
 
+test('PNG with fast compression is byte-identical to upstream (fdeflate)', () => {
+  // RGBA, RGB from a JPEG (decoded by upstream, so the pixels are the same),
+  // gray, and noise (stored blocks: fdeflate's output would be larger).
+  const noise = Buffer.alloc(97 * 61 * 4)
+  for (let i = 0, x = 1; i < noise.length; i++) noise[i] = (x = (x * 1103515245 + 12345) >>> 0) >>> 24
+  const inputs = [PNG, new upstream.Transformer(JPEG).pngSync(), upstream.Transformer.fromRgbaPixels(noise, 97, 61).pngSync()]
+  for (const input of inputs) {
+    for (const gray of [false, true]) {
+      for (const filterType of [0, 1, 2, 3, 4, 5]) {
+        const [a, b] = [zig, upstream].map((lib) => {
+          const t = new lib.Transformer(input)
+          return (gray ? t.grayscale() : t).pngSync({ compressionType: 1, filterType })
+        })
+        assert.ok(Buffer.from(a).equals(Buffer.from(b)), `gray ${gray} filter ${filterType}`)
+      }
+    }
+  }
+})
+
 test('PNG of every color type round-trips through upstream', async () => {
   // grayscale -> La8, and RGB from a JPEG.
   for (const t of [new zig.Transformer(PNG).grayscale(), new zig.Transformer(JPEG), new zig.Transformer(JPEG).grayscale()]) {
