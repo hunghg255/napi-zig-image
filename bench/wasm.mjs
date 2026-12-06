@@ -32,10 +32,15 @@ const PNG = readFileSync(join(ROOT, 'test/fixtures/un-optimized.png'))
 const JPEG = readFileSync(join(ROOT, 'test/fixtures/un-optimized.jpg'))
 const SVG = readFileSync(join(ROOT, 'test/fixtures/input-debian.svg'))
 const ref = libs['napi-zig-image (wasm)']
-const RGBA = new ref.Transformer(PNG).rawPixelsSync()
+// Inputs are plain Buffers of their own: a wasm build's outputs are views
+// into its memory, and emnapi copies the whole ArrayBuffer behind a view it
+// is given, so handing one build's output to the other would time a copy of
+// the first build's entire memory (tens to hundreds of MB) on every call.
+const own = (b) => Buffer.from(b)
+const RGBA = own(new ref.Transformer(PNG).rawPixelsSync())
 const [W, H] = [1024, 681]
-const WEBP = new ref.Transformer(PNG).webpSync(90)
-const AVIF = new ref.Transformer(PNG).avifSync({ quality: 70, speed: 8 })
+const WEBP = own(new ref.Transformer(PNG).webpSync(90))
+const AVIF = own(new ref.Transformer(PNG).avifSync({ quality: 70, speed: 8 }))
 
 const cases = {
   'decode PNG': (m) => new m.Transformer(PNG).rawPixels(),
@@ -49,6 +54,7 @@ const cases = {
   'encode AVIF q70 speed 8': (m) => m.Transformer.fromRgbaPixels(RGBA, W, H).avif({ quality: 70, speed: 8 }),
   'fromSvg (Debian logo) to PNG': (m) => m.Transformer.fromSvg(SVG).png(),
   'losslessCompressPng': (m) => m.losslessCompressPng(PNG),
+  'pngQuantize': (m) => m.pngQuantize(PNG),
 }
 
 async function median(fn) {

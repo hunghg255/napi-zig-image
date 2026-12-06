@@ -27,7 +27,6 @@ output, or the way it is made, is not identical.
 | JPEG decoding | libjpeg's IDCT and upsampling (mozjpeg) | zune-jpeg | Pixels can differ by a few levels. |
 | `compressJpeg()` with quality below 100 | mozjpeg, maximum-compression profile with trellis quantisation | image-rs' baseline encoder | About 36% smaller at quality 75, slower. A truncated input can fail with a different message. |
 | AVIF | libaom 3.15 + libavif 1.4, tuned for SSIM as upstream | libaom 3.11 (encode), dav1d (decode), libavif 1.0 | Decoding is bit-exact; encoded files differ by a few bytes. |
-| ICO | PNG entries from this port's PNG encoder (fast settings) | PNG entries | Same header and decoded pixels; the payload is not byte-identical. |
 | TIFF with JPEG compression | mozjpeg | zune-jpeg | Pixels can differ by a level or so. Same accepted variants and errors. |
 | JPEG XL | libjxl + skcms, upstream's tone mapping ported | jxl-rs + moxcms | Lossless sRGB, PQ / HLG (non-XYB) and orientation match exactly; wide-gamut and lossy files within 1 level; XYB-coded HDR files can differ more. Error messages after `Decode jxl image failed: ` are libjxl's. |
 | HEIC | the same OS APIs, loaded at run time | ImageIO, WIC | Cross-compiling needs no SDK. |

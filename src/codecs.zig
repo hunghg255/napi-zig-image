@@ -308,6 +308,7 @@ pub const deflate = struct {
     pub extern fn libdeflate_zlib_decompress(d: *Decompressor, in: [*]const u8, in_len: usize, out: [*]u8, out_len: usize, actual_out: ?*usize) Result;
     pub extern fn libdeflate_free_decompressor(d: *Decompressor) void;
     pub extern fn libdeflate_crc32(crc: u32, buf: [*]const u8, len: usize) u32;
+    pub extern fn libdeflate_adler32(adler: u32, buf: [*]const u8, len: usize) u32;
 };
 
 test "malloc_allocator: 128-bit integers and over-aligned blocks" {

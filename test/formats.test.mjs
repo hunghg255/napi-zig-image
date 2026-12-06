@@ -127,18 +127,14 @@ test('encoded files decode back to the same pixels in both libraries', () => {
   }
 })
 
-test('ico: the same image and header as upstream (the PNG payload may differ)', () => {
-  for (const op of [(t) => t.resize(64), (t) => t.resize(16).grayscale(), (t) => t.resize(300)]) {
+test('ico: byte-identical to upstream', () => {
+  for (const op of [(t) => t.resize(64), (t) => t.resize(16).grayscale(), (t) => t.resize(300), (t) => t.resize(256, 256)]) {
     const [a, b] = both((lib) => op(new lib.Transformer(PNG)).icoSync())
     if (!a.ok) {
       assert.deepEqual(a, b)
       continue
     }
-    // ICONDIR and the entry up to the payload length.
-    assert.ok(a.ok.subarray(0, 14).equals(b.ok.subarray(0, 14)))
-    const [x] = both(decode(a.ok))
-    const [, y] = both(decode(b.ok))
-    assert.deepEqual(x, y)
+    assert.ok(a.ok.equals(b.ok))
   }
 })
 

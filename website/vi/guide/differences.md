@@ -27,7 +27,6 @@ tạo ra nó, không giống hệt.
 | Giải mã JPEG | IDCT và upsampling của libjpeg (mozjpeg) | zune-jpeg | Điểm ảnh có thể lệch vài mức. |
 | `compressJpeg()` với quality dưới 100 | mozjpeg, profile nén tối đa với trellis quantisation | encoder baseline của image-rs | Nhỏ hơn khoảng 36% ở quality 75, chậm hơn. Đầu vào bị cắt cụt có thể báo thông điệp lỗi khác. |
 | AVIF | libaom 3.15 + libavif 1.4, tinh chỉnh theo SSIM như upstream | libaom 3.11 (mã hoá), dav1d (giải mã), libavif 1.0 | Giải mã khớp từng bit; file mã hoá khác vài byte. |
-| ICO | mục PNG từ encoder PNG của bản port (thiết lập nhanh) | mục PNG | Header và điểm ảnh giải mã giống; phần dữ liệu không giống từng byte. |
 | TIFF nén JPEG | mozjpeg | zune-jpeg | Điểm ảnh có thể lệch khoảng một mức. Cùng các biến thể được chấp nhận và cùng lỗi. |
 | JPEG XL | libjxl + skcms, port phần tone mapping của upstream | jxl-rs + moxcms | Lossless sRGB, PQ / HLG (không XYB) và orientation khớp hoàn toàn; file wide-gamut và lossy lệch tối đa 1 mức; file HDR mã hoá XYB có thể lệch nhiều hơn. Thông điệp lỗi sau `Decode jxl image failed: ` là của libjxl. |
 | HEIC | cùng API hệ điều hành, nạp lúc chạy | ImageIO, WIC | Cross-compile không cần SDK. |

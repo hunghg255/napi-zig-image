@@ -180,8 +180,7 @@ fn resizeTyped(comptime T: type, comptime n: usize, gpa: Allocator, src: Image, 
                     inline for (0..n) |c| acc[c] += p[c] * k;
                 }
                 inline for (0..n) |c| {
-                    const v = std.math.clamp(acc[c], 0, max);
-                    orow[ox * n + c] = if (T == f32) v else ops.roundCast(T, v);
+                    orow[ox * n + c] = if (T == f32) std.math.clamp(acc[c], 0, max) else ops.roundCast(T, ops.clampF(acc[c], 0, max));
                 }
             }
         }
@@ -222,7 +221,7 @@ pub fn ResizeVert(comptime T: type) type {
                     var acc: V = @splat(0);
                     for (wv, 0..) |k, i| {
                         const in: @Vector(L, T) = s[(top + i) * stride + x ..][0..L].*;
-                        const f: V = if (T == f32) in else @floatFromInt(in);
+                        const f: V = if (T == f32) in else simd.toF32(L, T, in);
                         acc += f * @as(V, @splat(k));
                     }
                     row[x..][0..L].* = acc;
@@ -513,7 +512,11 @@ fn horizPass(gpa: Allocator, src: []const u8, src_w: usize, dst: []u8, dst_w: us
 
 /// The output samples: `acc >> precision`, clamped to 0..255.
 inline fn pack(comptime n: usize, acc: @Vector(n, i32), precision: u5) @Vector(n, u8) {
-    const shifted = acc >> @splat(precision);
+    // (WebAssembly: LLVM shifts lane by lane by a run-time amount it does
+    // not see is the same for every lane; a constant one is one instruction.)
+    const shifted = if (comptime @import("builtin").cpu.arch.isWasm()) switch (precision) {
+        inline else => |p| acc >> @splat(p),
+    } else acc >> @splat(precision);
     const zero: @Vector(n, i32) = @splat(0);
     const max: @Vector(n, i32) = @splat(255);
     return @intCast(@min(@max(shifted, zero), max));
@@ -681,9 +684,12 @@ fn multiplyAlphaTimes(comptime times: usize, px: []u8) void {
         for (0..N * 4) |k| m[k] = @intCast((k / 4) * 4 + 3);
         break :blk m;
     };
-    const is_alpha: @Vector(N * 4, bool) = comptime blk: {
-        var m: [N * 4]bool = undefined;
-        for (0..N * 4) |k| m[k] = k % 4 == 3;
+    // The factor of each sample: its pixel's alpha, and 255 for the alpha
+    // sample itself, which `mul_div_255(a, 255) == a` then leaves as it is
+    // (no select: WebAssembly would store such a blend lane by lane).
+    const alpha_lanes: @Vector(N * 4, u8) = comptime blk: {
+        var m: [N * 4]u8 = undefined;
+        for (0..N * 4) |k| m[k] = if (k % 4 == 3) 255 else 0;
         break :blk m;
     };
     const W = @Vector(N * 4, u16);
@@ -691,11 +697,12 @@ fn multiplyAlphaTimes(comptime times: usize, px: []u8) void {
     while (i + N * 4 <= px.len) : (i += N * 4) {
         var p: @Vector(N * 4, u8) = px[i..][0 .. N * 4].*;
         const a = @shuffle(u8, p, undefined, alpha_idx);
-        if (@reduce(.And, a == @as(@Vector(N * 4, u8), @splat(255)))) continue;
+        if (simd.allEqual(N * 4, a, 255)) continue;
+        const f: W = a | alpha_lanes;
         inline for (0..times) |_| {
-            const t = @as(W, p) * @as(W, a) + @as(W, @splat(128));
+            const t = @as(W, p) * f + @as(W, @splat(128));
             const r = ((t >> @splat(8)) + t) >> @splat(8);
-            p = @select(u8, is_alpha, p, @as(@Vector(N * 4, u8), @intCast(r)));
+            p = @intCast(r);
         }
         px[i..][0 .. N * 4].* = p;
     }
@@ -715,11 +722,10 @@ fn allOpaque(px: []const u8) bool {
         for (0..N) |k| m[k] = if (k % 4 == 3) 0 else 255;
         break :blk m;
     };
-    const ones: @Vector(N, u8) = @splat(255);
     var i: usize = 0;
     while (i + N <= px.len) : (i += N) {
         const p: @Vector(N, u8) = px[i..][0..N].*;
-        if (!@reduce(.And, (p | alpha_mask) == ones)) return false;
+        if (!simd.allEqual(N, p | alpha_mask, 255)) return false;
     }
     while (i < px.len) : (i += 4) if (px[i + 3] != 255) return false;
     return true;
@@ -728,11 +734,6 @@ fn allOpaque(px: []const u8) bool {
 /// fir `divide_alpha_inplace` (U8x4): 4 pixels per step in u32 lanes;
 /// opaque runs are left as they are (the reciprocal of 255 is exactly 1).
 pub fn divideAlpha(px: []u8) void {
-    const is_alpha: @Vector(16, bool) = comptime blk: {
-        var m: [16]bool = undefined;
-        for (0..16) |k| m[k] = k % 4 == 3;
-        break :blk m;
-    };
     const U = @Vector(16, u32);
     var i: usize = 0;
     while (i + 16 <= px.len) : (i += 16) {
@@ -746,9 +747,10 @@ pub fn divideAlpha(px: []u8) void {
         const r1 = recip_alpha[a1];
         const r2 = recip_alpha[a2];
         const r3 = recip_alpha[a3];
-        const rv: U = .{ r0, r0, r0, r0, r1, r1, r1, r1, r2, r2, r2, r2, r3, r3, r3, r3 };
+        // (256 for the alpha samples, which keeps them as they are.)
+        const rv: U = .{ r0, r0, r0, 256, r1, r1, r1, 256, r2, r2, r2, 256, r3, r3, r3, 256 };
         const q = @min((@as(U, p) * rv + @as(U, @splat(128))) >> @splat(8), @as(U, @splat(255)));
-        px[i..][0..16].* = @select(u8, is_alpha, p, @as(@Vector(16, u8), @intCast(q)));
+        px[i..][0..16].* = @as(@Vector(16, u8), @intCast(q));
     }
     while (i < px.len) : (i += 4) {
         const r = recip_alpha[px[i + 3]];

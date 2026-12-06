@@ -14,6 +14,7 @@ const simd = @import("simd.zig");
 const Image = image.Image;
 const ColorType = image.ColorType;
 const deflate = codecs.deflate;
+const fdeflate = @import("fdeflate.zig");
 
 pub const signature = "\x89PNG\r\n\x1a\n";
 
@@ -517,6 +518,8 @@ pub fn encode(img: Image, compression: Compression, filter: Filter, msg: *codecs
         src = be_rows;
     }
 
+    if (compression == .fast) return encodeFast(img, src, color, depth, filter);
+
     var scratch: [5][]u8 = undefined;
     var scratch_buf: []u8 = &.{};
     defer if (scratch_buf.len > 0) image.allocator.free(scratch_buf);
@@ -590,6 +593,76 @@ pub fn encode(img: Image, compression: Compression, filter: Filter, msg: *codecs
         msg.set("Format error encoding Png: compression failed", .{});
         return error.EncodeFailed;
     }
+    pos += finishChunk(buf[pos..], "IDAT", zlen);
+    pos += writeChunk(buf[pos..], "IEND", &.{});
+    return image.allocator.realloc(buf, pos) catch buf[0..pos];
+}
+
+/// `Compression.fast`: the png crate's (0.18) `Compression::Fast`, as
+/// upstream encodes it: each row filtered (its adaptive heuristic tries
+/// Up, Sub, Avg and Paeth, the last of the smallest sums winning) and
+/// compressed by fdeflate as it goes; stored blocks of the unfiltered rows
+/// when that would be smaller. Byte-identical to upstream's output.
+fn encodeFast(img: Image, src: []const u8, color: u8, depth: u8, filter: Filter) EncodeError![]u8 {
+    const stride = img.stride();
+    const bpp = img.color.bytesPerPixel();
+    const height: usize = img.height;
+    const raw_len = (stride + 1) * height;
+    const zmax = @max(fdeflate.bound(raw_len, height), fdeflate.storedCapacity(raw_len));
+    const buf = try image.allocator.alloc(u8, signature.len + 25 + 12 + zmax + 12);
+    errdefer image.allocator.free(buf);
+    var pos: usize = 0;
+    @memcpy(buf[0..signature.len], signature);
+    pos += signature.len;
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], img.width, .big);
+    std.mem.writeInt(u32, ihdr[4..8], img.height, .big);
+    ihdr[8..13].* = .{ depth, color, 0, 0, 0 };
+    pos += writeChunk(buf[pos..], "IHDR", &ihdr);
+
+    // Five rows: the filter outputs (with the filter byte in front) and the
+    // row above the first one.
+    const work = try image.allocator.alloc(u8, (stride + 1) * 4 + stride);
+    defer image.allocator.free(work);
+    var rows: [4][]u8 = undefined;
+    for (0..4) |k| rows[k] = work[k * (stride + 1) ..][0 .. stride + 1];
+    const zeros = work[4 * (stride + 1) ..][0..stride];
+    @memset(zeros, 0);
+
+    const zout = buf[pos + 8 ..][0..zmax];
+    var comp = fdeflate.Compressor.init(zout);
+    for (0..height) |y| {
+        const row = src[y * stride ..][0..stride];
+        const prev = if (y > 0) src[(y - 1) * stride ..][0..stride] else zeros;
+        const out = switch (filter) {
+            .adaptive => blk: {
+                const order = [4]u8{ 2, 1, 3, 4 };
+                var best: usize = 0;
+                var best_sum: u64 = std.math.maxInt(u64);
+                for (order, 0..) |kind, k| {
+                    filterRow(kind, rows[k][1..], row, prev, bpp);
+                    rows[k][0] = kind;
+                    const sum = sumAbs(rows[k][1..]);
+                    if (sum <= best_sum) {
+                        best_sum = sum;
+                        best = k;
+                        if (sum == 0) break;
+                    }
+                }
+                break :blk rows[best];
+            },
+            else => blk: {
+                const kind: u8 = @intFromEnum(filter);
+                rows[0][0] = kind;
+                filterRow(kind, rows[0][1..], row, prev, bpp);
+                break :blk rows[0];
+            },
+        };
+        comp.writeData(out);
+    }
+    var zlen = comp.finish();
+    if (zlen > fdeflate.storedSize(raw_len)) zlen = fdeflate.storeRows(zout, src, stride, height);
+
     pos += finishChunk(buf[pos..], "IDAT", zlen);
     pos += writeChunk(buf[pos..], "IEND", &.{});
     return image.allocator.realloc(buf, pos) catch buf[0..pos];
