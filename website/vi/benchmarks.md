@@ -42,8 +42,8 @@ nhân cho mỗi phép. Đầu vào: `un-optimized.png` (RGBA 1024×681) và
 
 | Phép | napi-zig-image | @napi-rs/image | sharp | Kích thước (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| giải mã PNG | 6.49 ms | 7.18 ms | 9.85 ms | |
-| giải mã JPEG | 4.90 ms | 5.34 ms | 12.01 ms | |
+| giải mã PNG | **4.62 ms** | 5.49 ms | 8.92 ms | |
+| giải mã JPEG | **3.77 ms** | 4.40 ms | 12.27 ms | |
 | resize Lanczos3 → 256 (`resize`) | **3.94 ms** | 9.03 ms | 7.62 ms | |
 | resize Lanczos3 → 256 (`fastResize`) | 2.96 ms | 3.07 ms | 7.07 ms | |
 | mã hoá PNG (mặc định) | **29.88 ms** | 36.63 ms | 35.39 ms | 1222088 / 1218839 / 1220643 B |
@@ -52,10 +52,10 @@ nhân cho mỗi phép. Đầu vào: `un-optimized.png` (RGBA 1024×681) và
 | mã hoá WebP lossless | 241.25 ms | 220.23 ms | 282.73 ms | 689076 / 689076 / 689410 B |
 | mã hoá AVIF (q80, speed 5, 4:4:4) | 1168.90 ms | 1092.55 ms | 4129.07 ms | 154047 / 153913 / 122565 B |
 | giải mã AVIF | 37.81 ms | 37.40 ms | 51.51 ms | |
-| mã hoá TIFF | 1.84 ms | 1.44 ms | 6.61 ms (LZW) | 2789614 / 2789614 / 132336 B |
-| giải mã TIFF | 1.41 ms | 1.75 ms | 2.47 ms | |
-| mã hoá BMP | 2.41 ms | 2.77 ms | | 2789498 B (cả hai) |
-| giải mã BMP | **1.86 ms** | 3.37 ms | | |
+| mã hoá TIFF | 1.09 ms | 0.97 ms | 5.18 ms (LZW) | 2789614 / 2789614 / 132336 B |
+| giải mã TIFF | **1.09 ms** | 1.34 ms | 2.22 ms | |
+| mã hoá BMP | **1.17 ms** | 1.65 ms | | 2789498 B (cả hai) |
+| giải mã BMP | **1.68 ms** | 2.09 ms | | |
 | giải mã JXL (lossy, distance 1) | **10.88 ms** | 19.60 ms | | |
 | giải mã JXL (lossless) | **40.50 ms** | 123.90 ms | | |
 | `fromSvg(debian).rawPixels()` | **6.60 ms** | 17.20 ms | 15.15 ms | |
@@ -63,7 +63,10 @@ nhân cho mỗi phép. Đầu vào: `un-optimized.png` (RGBA 1024×681) và
 
 libvips dựng sẵn của sharp không hỗ trợ BMP và JPEG XL. Các dòng JXL và
 `fromSvg(debian).rawPixels()` được đo lại sau đợt tối ưu (cột zig và rs
-trong cùng một lần chạy).
+trong cùng một lần chạy). Các dòng giải mã PNG, JPEG, TIFF, BMP và mã hoá
+TIFF, BMP được đo lại sau khi bộ cấp phát giữ lại vài khối cỡ ảnh đã giải
+phóng cho các lần gọi sau (ít page fault hơn; trung vị của ba lần chạy, cột
+zig và rs trong cùng các lần chạy).
 
 </details>
 
