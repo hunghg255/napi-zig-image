@@ -395,5 +395,5 @@ quantizer. `blur(3)` went from 23.5 to 13.5 ms and `huerotate(90)` from
 - `losslessCompressPng` (and `pngQuantize`) use one thread per call on
   wasm (a wasm thread is a JS worker; the pool's threads run the calls);
   natively they use every core.
-- Binary size: 8.7 MB (2.5 MB gzipped) here against 12.2 MB (4.2 MB
+- Binary size: 8.8 MB (2.6 MB gzipped) here against 12.2 MB (4.2 MB
   gzipped) upstream.

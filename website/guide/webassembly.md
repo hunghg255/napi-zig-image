@@ -151,7 +151,7 @@ build: 329 tests pass.
 
 ## Size, speed and support
 
-The module is about 8.7 MB (2.5 MB gzipped); upstream's is 12.2 MB
+The module is about 8.8 MB (2.6 MB gzipped); upstream's is 12.2 MB
 (4.2 MB). It is built with SIMD128 (libwebp, Highway / libjxl and the Zig
 `@Vector` kernels) and the exception-handling proposal (setjmp / longjmp
 in libjpeg, libaom and FreeType's rasterizer), which every engine with wasm
