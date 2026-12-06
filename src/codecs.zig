@@ -14,6 +14,15 @@ const Image = image.Image;
 /// through `napi.OwnedBuffer`, or by `Image.deinit`).
 pub const malloc_allocator: std.mem.Allocator = .{ .ptr = undefined, .vtable = &malloc_vtable };
 
+/// The memory a `malloc_allocator` block of `len` bytes takes, near
+/// enough. WebAssembly's heap (napi-zig's `malloc` over `napi.wasm_heap`)
+/// puts a 16-byte header in front of every block and serves it from a
+/// power-of-two slot: 10 MB of pixels take 16 MiB there. Elsewhere, `len`.
+pub fn heapCost(len: usize) usize {
+    if (len == 0 or !@import("builtin").cpu.arch.isWasm()) return len;
+    return std.math.ceilPowerOfTwo(usize, len +| 16) catch std.math.maxInt(usize);
+}
+
 const malloc_vtable: std.mem.Allocator.VTable = .{
     .alloc = mallocAlloc,
     .resize = std.mem.Allocator.noResize,

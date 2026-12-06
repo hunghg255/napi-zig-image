@@ -16,6 +16,7 @@ const oxipng = @import("oxipng.zig");
 const optimize = @import("optimize.zig");
 const avif_mod = @import("avif.zig");
 const svg = @import("svg.zig");
+const extmem = @import("extmem.zig");
 
 const Allocator = std.mem.Allocator;
 const Failure = pipeline.Failure;
@@ -29,7 +30,8 @@ comptime {
     if (@import("builtin").cpu.arch.isWasm()) _ = @import("adler32.zig");
 }
 
-const wasm_threads = @import("builtin").cpu.arch.isWasm() and !@import("builtin").single_threaded;
+const is_wasm = @import("builtin").cpu.arch.isWasm();
+const wasm_threads = is_wasm and !@import("builtin").single_threaded;
 
 /// napi-zig's allocator: its default, but on threaded WebAssembly one that
 /// also releases the over-aligned blocks of the C libraries (wasm_libc.zig).
@@ -138,10 +140,33 @@ fn notImplemented(env: napi.Env, comptime what: []const u8) error{PendingExcepti
 
 // --- results ------------------------------------------------------------------------
 
+/// What a `Transformer`'s result reports to the engine (extmem.zig) once
+/// back on the JS thread: the bytes the `Transformer` held when the work
+/// was done, a decode in the work having made them grow. (Only growth:
+/// the `Transformer` itself reports the rest, see `Transformer.account`.)
+const Ledger = struct {
+    source: *pipeline.Source,
+    bytes: usize,
+
+    fn of(source: *pipeline.Source, args: *const pipeline.Args) Ledger {
+        return .{ .source = source.retain(), .bytes = source.held() +| args.overlayBytes() };
+    }
+
+    fn settle(self: Ledger, env: napi.Env) void {
+        const s = self.source;
+        if (s.tracked and self.bytes > s.reported) {
+            extmem.grow(env, self.bytes - s.reported);
+            s.reported = self.bytes;
+        }
+        s.release();
+    }
+};
+
 /// A `Buffer`, or the error upstream would throw / reject with.
 pub const EncodeResult = struct {
     data: ?[]u8 = null,
     failure: Failure = .{},
+    ledger: ?Ledger = null,
 
     pub const napi_ts = .{ .literal = "Buffer" };
 
@@ -150,25 +175,59 @@ pub const EncodeResult = struct {
     }
 
     pub fn toNapi(self: EncodeResult, env: napi.Env) napi.Error!napi.c.napi_value {
-        if (self.data) |data| return napi.toJs(env, napi.OwnedBuffer{ .data = data, .allocator = gpa });
+        if (self.ledger) |l| l.settle(env);
+        if (self.data) |data| {
+            if (is_wasm and data.len > 0) return wasmBuffer(env, data);
+            return napi.toJs(env, napi.OwnedBuffer{ .data = data, .allocator = gpa });
+        }
         var f = self.failure;
         return throwFailure(env, &f);
     }
 
-    pub fn napiAbandon(self: EncodeResult, _: napi.Env) void {
+    pub fn napiAbandon(self: EncodeResult, env: napi.Env) void {
+        if (self.ledger) |l| l.settle(env);
         if (self.data) |data| gpa.free(data);
     }
 };
+
+/// WebAssembly: `data` as a `Buffer` without a copy, which emnapi makes a
+/// view of the addon's memory - memory the engine does not count, so it
+/// is reported (extmem.zig) until the `Buffer` is collected. (Natively,
+/// V8 counts the memory behind every `Buffer`: `napi.OwnedBuffer`.)
+fn wasmBuffer(env: napi.Env, data: []u8) napi.Error!napi.c.napi_value {
+    var result: napi.c.napi_value = null;
+    const status = napi.c.napi_create_external_buffer(env.raw, data.len, data.ptr, &freeWasmBuffer, @ptrFromInt(data.len), &result);
+    if (status == .ok) {
+        extmem.grow(env, codecs.heapCost(data.len));
+        return result;
+    }
+    defer gpa.free(data);
+    if (status != .no_external_buffers_allowed) try env.check(status);
+    try env.check(napi.c.napi_create_buffer_copy(env.raw, data.len, data.ptr, null, &result));
+    return result;
+}
+
+fn freeWasmBuffer(raw_env: napi.c.napi_env, data: ?*anyopaque, hint: ?*anyopaque) callconv(.c) void {
+    const len = @intFromPtr(hint);
+    gpa.free(@as([*]u8, @ptrCast(data.?))[0..len]);
+    extmem.shrink(.{ .raw = raw_env }, codecs.heapCost(len));
+}
 
 /// Upstream's `Metadata` object (`exif` / `orientation` left out when
 /// there are none).
 pub const MetadataResult = struct {
     out: ?pipeline.MetadataOut = null,
     failure: Failure = .{},
+    ledger: ?Ledger = null,
 
     pub const napi_ts = .{ .literal = "Metadata" };
 
+    pub fn napiAbandon(self: MetadataResult, env: napi.Env) void {
+        if (self.ledger) |l| l.settle(env);
+    }
+
     pub fn toNapi(self: MetadataResult, env: napi.Env) napi.Error!napi.c.napi_value {
+        if (self.ledger) |l| l.settle(env);
         const m = self.out orelse {
             var f = self.failure;
             return throwFailure(env, &f);
@@ -213,14 +272,16 @@ const Job = struct {
 
 fn metadataWork(arena: Allocator, job: Job, with_exif: bool) MetadataResult {
     var failure: Failure = .{};
-    const out = pipeline.metadata(arena, job.source, &job.args, with_exif, &failure) catch return .{ .failure = failure };
-    return .{ .out = out };
+    const out = pipeline.metadata(arena, job.source, &job.args, with_exif, &failure) catch
+        return .{ .failure = failure, .ledger = .of(job.source, &job.args) };
+    return .{ .out = out, .ledger = .of(job.source, &job.args) };
 }
 
 fn encodeWork(job: Job, options: pipeline.EncodeOptions) EncodeResult {
     var failure: Failure = .{};
-    const data = pipeline.encode(job.source, &job.args, options, &failure) catch return .fail(failure);
-    return .{ .data = data };
+    const data = pipeline.encode(job.source, &job.args, options, &failure) catch
+        return .{ .failure = failure, .ledger = .of(job.source, &job.args) };
+    return .{ .data = data, .ledger = .of(job.source, &job.args) };
 }
 
 fn failedWork(failure: Failure) EncodeResult {
@@ -238,8 +299,9 @@ fn spawnEncode(t: *const Transformer, options: pipeline.EncodeOptions, signal: ?
 
 fn runEncode(t: *const Transformer, options: pipeline.EncodeOptions) EncodeResult {
     var failure: Failure = .{};
-    const data = pipeline.encode(t._source, &t._args, options, &failure) catch return .fail(failure);
-    return .{ .data = data };
+    const data = pipeline.encode(t._source, &t._args, options, &failure) catch
+        return .{ .failure = failure, .ledger = .of(t._source, &t._args) };
+    return .{ .data = data, .ledger = .of(t._source, &t._args) };
 }
 
 fn spawnFailure(failure: Failure, signal: ?napi.AbortSignal) napi.Async(EncodeResult) {
@@ -282,13 +344,36 @@ pub const Transformer = struct {
     _source: *pipeline.Source,
     _args: pipeline.Args,
 
-    pub fn init(input: napi.TypedArray(u8)) !Transformer {
-        return .{ ._source = try pipeline.Source.fromBytes(input.data), ._args = .{} };
+    pub fn init(env: napi.Env, input: napi.TypedArray(u8)) !Transformer {
+        return tracked(env, try pipeline.Source.fromBytes(input.data));
     }
 
-    pub fn deinit(self: *Transformer) void {
+    pub fn deinit(self: *Transformer, env: napi.Env) void {
+        const s = self._source;
+        if (s.tracked) {
+            extmem.shrink(env, s.reported);
+            s.reported = 0;
+            s.tracked = false;
+        }
         self._args.deinit();
-        self._source.release();
+        s.release();
+    }
+
+    /// A new `Transformer` of `source`, whose bytes it reports.
+    fn tracked(env: napi.Env, source: *pipeline.Source) Transformer {
+        var t: Transformer = .{ ._source = source, ._args = .{} };
+        source.tracked = true;
+        t.account(env);
+        return t;
+    }
+
+    /// Reports the bytes it holds now (extmem.zig): its source, decoded or
+    /// not, and its overlays. Results report what their work decoded.
+    fn account(self: *Transformer, env: napi.Env) void {
+        const s = self._source;
+        const now = s.held() +| self._args.overlayBytes();
+        if (now > s.reported) extmem.grow(env, now - s.reported) else extmem.shrink(env, s.reported - now);
+        s.reported = now;
     }
 
     /// Support CSS3 color, e.g. rgba(255, 255, 255, .8)
@@ -306,7 +391,7 @@ pub const Transformer = struct {
             img.deinit();
             return error.OutOfMemory;
         };
-        return .{ ._source = source, ._args = .{} };
+        return tracked(env, source);
     }
 
     pub fn from_rgba_pixels(env: napi.Env, input: napi.TypedArray(u8), width: u32, height: u32) napi.Error!Transformer {
@@ -318,7 +403,7 @@ pub const Transformer = struct {
             img.deinit();
             return error.OutOfMemory;
         };
-        return .{ ._source = source, ._args = .{} };
+        return tracked(env, source);
     }
 
     pub fn metadata(self: *Transformer, with_exif: ?bool, signal: ?napi.AbortSignal) napi.Async(MetadataResult) {
@@ -328,8 +413,9 @@ pub const Transformer = struct {
 
     pub fn metadata_sync(self: *Transformer, arena: Allocator, with_exif: ?bool) MetadataResult {
         var failure: Failure = .{};
-        const out = pipeline.metadata(arena, self._source, &self._args, with_exif orelse false, &failure) catch return .{ .failure = failure };
-        return .{ .out = out };
+        const out = pipeline.metadata(arena, self._source, &self._args, with_exif orelse false, &failure) catch
+            return .{ .failure = failure, .ledger = .of(self._source, &self._args) };
+        return .{ .out = out, .ledger = .of(self._source, &self._args) };
     }
 
     /// Rotate with exif orientation
@@ -453,10 +539,11 @@ pub const Transformer = struct {
     }
 
     /// Overlay an image at a given coordinate (x, y)
-    pub fn overlay(self: *Transformer, on_top: napi.TypedArray(u8), x: i64, y: i64) !*Transformer {
+    pub fn overlay(self: *Transformer, env: napi.Env, on_top: napi.TypedArray(u8), x: i64, y: i64) !*Transformer {
         const source = try pipeline.Source.fromBytes(on_top.data);
         errdefer source.release();
         try self._args.pushOverlay(.{ .source = source, .left = x, .top = y, .has_offset = true, .gravity = .Center, .blend = .Over, .tile = false, .opacity = 1, .simple_overlay = true });
+        self.account(env);
         return self;
     }
 
@@ -486,6 +573,7 @@ pub const Transformer = struct {
             .opacity = if (std.math.isFinite(op)) std.math.clamp(op, 0, 1) else 1,
             .simple_overlay = false,
         }) catch return error.OutOfMemory;
+        self.account(env);
         return self;
     }
 

@@ -145,7 +145,7 @@ chúng là cách đơn giản nhất.
 - `compressJpeg`, `losslessCompressPng` và `pngQuantize` đều chạy được;
   upstream bỏ qua các test của chúng trên wasm.
 
-`npm run test:wasm` chạy toàn bộ bộ test với bản WebAssembly: 329 test đều
+`npm run test:wasm` chạy toàn bộ bộ test với bản WebAssembly: 333 test đều
 qua.
 
 ## Kích thước, tốc độ và hỗ trợ
@@ -156,6 +156,19 @@ Module nặng khoảng 8,8 MB (2,6 MB khi gzip); của upstream là 12,2 MB
 libjpeg, libaom và bộ raster của FreeType), mà mọi engine hỗ trợ luồng wasm
 đều có: Node.js 22+, Chrome 95+, Firefox 100+, Safari 16.4+. Bộ nhớ của nó
 tăng được tới 4 GiB.
+
+Mỗi `Transformer` báo cho JS engine biết nó đang giữ bao nhiêu bộ nhớ đó
+(dữ liệu đầu vào, pixel đã giải mã và các overlay), mỗi `Buffer` trả về
+cũng vậy (nó là một view vào bộ nhớ của module), để bộ thu gom rác thu hồi
+chúng kịp lúc. `napi_adjust_external_memory` của emnapi chỉ đếm số byte
+đó, nên con số này được phản chiếu bằng các `ArrayBuffer` 32 MiB không bao
+giờ được chạm tới, thứ mà engine có đếm (chúng chiếm không gian địa chỉ,
+không chiếm RSS). Một vòng lặp chạy lâu như
+`await Transformer.fromSvg(svg).rawPixels()` trước đây dừng với lỗi "Out of
+memory" sau khoảng 125 lần gọi (bản wasm của upstream vẫn vậy); giờ nó chạy
+tiếp với vài trăm MB. Finalizer chỉ chạy khi event loop quay: một vòng lặp
+gọi `*Sync()` mà không bao giờ `await` sẽ giữ mọi `Transformer` nó tạo ra
+cho tới khi nhường lượt.
 
 Nó chậm hơn bản native khoảng 2-4 lần, và ngang hoặc nhanh hơn bản wasm
 của upstream; xem
