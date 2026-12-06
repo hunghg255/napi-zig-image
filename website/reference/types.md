@@ -4,7 +4,7 @@ Every enum is a real TypeScript `enum` exported by the package, with the
 same numeric values as `@napi-rs/image`.
 
 ```ts
-import { ResizeFilterType, ResizeFit, ChromaSubsampling } from 'napi-zig-image'
+import { ResizeFilterType, ResizeFit, ChromaSubsampling } from '@hunghg255/napi-zig-image'
 ```
 
 ## Options

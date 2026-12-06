@@ -4,7 +4,7 @@ Mọi enum là `enum` TypeScript thật do package export, với cùng giá tr�
 như `@napi-rs/image`.
 
 ```ts
-import { ResizeFilterType, ResizeFit, ChromaSubsampling } from 'napi-zig-image'
+import { ResizeFilterType, ResizeFit, ChromaSubsampling } from '@hunghg255/napi-zig-image'
 ```
 
 ## Tuỳ chọn

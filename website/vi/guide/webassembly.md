@@ -1,6 +1,6 @@
 # WebAssembly & trình duyệt
 
-`napi-zig-image-wasm32-wasi-threads` là toàn bộ thư viện biên dịch sang
+`@hunghg255/napi-zig-image-wasm32-wasi-threads` là toàn bộ thư viện biên dịch sang
 WebAssembly có luồng (bộ nhớ dùng chung và wasi-threads, như bản
 `wasm32-wasip1-threads` của upstream), chạy bằng
 [emnapi](https://github.com/toyobayashi/emnapi). Nó có mọi codec và phép
@@ -14,13 +14,13 @@ dùng được; `=error` thì không tải gì khác). Code của bạn không �
 `__napiBindingTarget` đọc ra `'wasm32-wasi'` thay vì `'native'`.
 
 ```sh
-npm i napi-zig-image napi-zig-image-wasm32-wasi-threads
+npm i @hunghg255/napi-zig-image @hunghg255/napi-zig-image-wasm32-wasi-threads
 NAPI_ZIG_IMAGE_FORCE_WASI=error node app.mjs
 ```
 
 ## Trình duyệt
 
-`import { Transformer } from 'napi-zig-image'` trỏ đến `browser.mjs` (điều
+`import { Transformer } from '@hunghg255/napi-zig-image'` trỏ đến `browser.mjs` (điều
 kiện `"browser"`), file này khởi tạo module wasm ngay khi import. Cần ba
 điều:
 
@@ -56,7 +56,7 @@ worker.onmessage = ({ data }) => {
 import { Buffer } from 'buffer'
 globalThis.Buffer = Buffer
 // Import động, để nó chạy sau dòng trên.
-const { Transformer, ResizeFilterType } = await import('napi-zig-image')
+const { Transformer, ResizeFilterType } = await import('@hunghg255/napi-zig-image')
 
 self.onmessage = async ({ data }) => {
   const webp = await new Transformer(new Uint8Array(data))
@@ -90,7 +90,7 @@ Loader tìm file `.wasm` và worker của luồng bằng
 `new URL('./…', import.meta.url)`, mẫu mà Vite và webpack nhận ra: chúng
 tự chép hai file và viết lại URL, không cần cấu hình. esbuild và Rollup để
 nguyên các URL đó; cho chúng, package có
-`napi-zig-image/wasm32-wasi-threads/load` (một hàm `load()` nhận URL),
+`@hunghg255/napi-zig-image/wasm32-wasi-threads/load` (một hàm `load()` nhận URL),
 `/wasm` (module, import như asset) và `/worker` (worker của luồng, bundle
 thành một entry point riêng). Xem hướng dẫn WebAssembly của napi-zig để
 biết chi tiết.

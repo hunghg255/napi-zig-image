@@ -9,19 +9,19 @@ that package today, changing the import is the whole migration.
 ::: code-group
 
 ```sh [npm]
-npm i napi-zig-image
+npm i @hunghg255/napi-zig-image
 ```
 
 ```sh [pnpm]
-pnpm add napi-zig-image
+pnpm add @hunghg255/napi-zig-image
 ```
 
 ```sh [yarn]
-yarn add napi-zig-image
+yarn add @hunghg255/napi-zig-image
 ```
 
 ```sh [bun]
-bun add napi-zig-image
+bun add @hunghg255/napi-zig-image
 ```
 
 :::
@@ -29,14 +29,14 @@ bun add napi-zig-image
 The package installs a prebuilt binary for your platform as an optional
 dependency: Linux x64 and arm64 (glibc and musl), macOS x64 and arm64,
 Windows x64 and arm64. Where none fits, it loads the WebAssembly build,
-`napi-zig-image-wasm32-wasi-threads`, instead (install that package
+`@hunghg255/napi-zig-image-wasm32-wasi-threads`, instead (install that package
 explicitly on such a platform). Node.js 22 or later is required.
 
 ## Node.js
 
 ```js
 import { readFile, writeFile } from 'node:fs/promises'
-import { Transformer, ResizeFilterType } from 'napi-zig-image'
+import { Transformer, ResizeFilterType } from '@hunghg255/napi-zig-image'
 
 const input = await readFile('photo.jpg')
 
@@ -51,7 +51,7 @@ await writeFile('photo.webp', webp)
 CommonJS works the same way:
 
 ```js
-const { Transformer } = require('napi-zig-image')
+const { Transformer } = require('@hunghg255/napi-zig-image')
 ```
 
 ### How a Transformer works
@@ -91,7 +91,7 @@ const fromCanvas = Transformer.fromRgbaPixels(imageData.data, imageData.width, i
 The optimizers are plain functions on encoded files:
 
 ```js
-import { losslessCompressPng, pngQuantize, compressJpeg } from 'napi-zig-image'
+import { losslessCompressPng, pngQuantize, compressJpeg } from '@hunghg255/napi-zig-image'
 
 const smallerPng = await losslessCompressPng(png)          // oxipng, lossless
 const palettePng = await pngQuantize(png, { maxQuality: 80 }) // 256 colours or fewer
@@ -106,7 +106,7 @@ See the [Transformer reference](../reference/transformer) and the
 Bun loads Node-API addons, so the same code runs unchanged:
 
 ```sh
-bun add napi-zig-image
+bun add @hunghg255/napi-zig-image
 bun run resize.ts
 ```
 
@@ -116,7 +116,7 @@ Import it through an `npm:` specifier. Loading a native addon needs FFI
 permission (the CI smoke test runs with `-A`):
 
 ```ts
-import { Transformer } from 'npm:napi-zig-image'
+import { Transformer } from 'npm:@hunghg255/napi-zig-image'
 
 const input = await Deno.readFile('photo.jpg')
 const avif = await new Transformer(input).resize(800).avif({ quality: 60 })
@@ -129,7 +129,7 @@ deno run --allow-read --allow-write --allow-ffi --allow-env main.ts
 
 ## Browsers
 
-In a browser, `import 'napi-zig-image'` resolves to the WebAssembly build
+In a browser, `import '@hunghg255/napi-zig-image'` resolves to the WebAssembly build
 (the `"browser"` export condition). It needs a cross-origin isolated page
 and is best used from a Web Worker; the
 [WebAssembly guide](./webassembly) has the details, and the
@@ -141,7 +141,7 @@ and is best used from a Web Worker; the
 `'wasm32-wasi'` for the threaded WebAssembly build (upstream's name for it).
 
 ```js
-import { __napiBindingTarget } from 'napi-zig-image'
+import { __napiBindingTarget } from '@hunghg255/napi-zig-image'
 console.log(__napiBindingTarget) // 'native'
 ```
 

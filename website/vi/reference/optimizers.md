@@ -5,7 +5,7 @@ Ba hàm làm nhỏ một file đã mã hoá. Mỗi hàm có dạng async, trả 
 và dạng `*Sync`.
 
 ```ts
-import { losslessCompressPng, pngQuantize, compressJpeg } from 'napi-zig-image'
+import { losslessCompressPng, pngQuantize, compressJpeg } from '@hunghg255/napi-zig-image'
 ```
 
 ## `losslessCompressPng`

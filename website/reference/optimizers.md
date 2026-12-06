@@ -5,7 +5,7 @@ async form, which returns a `Promise<Buffer>`, runs on a worker thread and
 takes an `AbortSignal` last, and a `*Sync` form.
 
 ```ts
-import { losslessCompressPng, pngQuantize, compressJpeg } from 'napi-zig-image'
+import { losslessCompressPng, pngQuantize, compressJpeg } from '@hunghg255/napi-zig-image'
 ```
 
 ## `losslessCompressPng`

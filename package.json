@@ -1,6 +1,6 @@
 {
-  "name": "napi-zig-image",
-  "version": "0.1.0",
+  "name": "@hunghg255/napi-zig-image",
+  "version": "0.1.1",
   "description": "Image processing for Node.js written in Zig: a port of @napi-rs/image (PNG, JPEG, WebP, transforms) built with napi-zig",
   "main": "index.js",
   "types": "index.d.ts",

@@ -10,7 +10,7 @@ titleTemplate: Image processing in Zig for Node.js, Bun, Deno and browsers
 
 ```diff
 - import { Transformer, ResizeFilterType } from '@napi-rs/image'
-+ import { Transformer, ResizeFilterType } from 'napi-zig-image'
++ import { Transformer, ResizeFilterType } from '@hunghg255/napi-zig-image'
 
 const webp = await new Transformer(input)
   .rotate()                       // apply the EXIF orientation
@@ -25,7 +25,7 @@ const webp = await new Transformer(input)
 // worker.js, a module worker of a cross-origin isolated page
 import { Buffer } from 'buffer'
 globalThis.Buffer = Buffer
-const { Transformer } = await import('napi-zig-image')
+const { Transformer } = await import('@hunghg255/napi-zig-image')
 
 const png = await Transformer.fromSvg(svgText, '#fff').png()
 const avif = await new Transformer(bytes).resize(800).avif({ quality: 60 })

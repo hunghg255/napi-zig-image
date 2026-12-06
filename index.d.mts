@@ -1,4 +1,4 @@
-// The declarations of index.mjs, the ES module entry of 'napi-zig-image' for
+// The declarations of index.mjs, the ES module entry of '@hunghg255/napi-zig-image' for
 // Node.js, Bun and Deno: index.js's exports (index.d.ts), by name and as
 // the default export.
 import * as addon from './index.js'

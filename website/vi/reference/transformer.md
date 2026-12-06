@@ -1,7 +1,7 @@
 # Transformer
 
 ```ts
-import { Transformer } from 'napi-zig-image'
+import { Transformer } from '@hunghg255/napi-zig-image'
 ```
 
 Một `Transformer` giữ một ảnh và danh sách các phép xử lý. Các phép xử lý

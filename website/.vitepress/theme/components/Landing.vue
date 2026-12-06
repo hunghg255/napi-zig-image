@@ -64,7 +64,7 @@ const T = {
 }
 const t = computed(() => (vi.value ? T.vi : T.en))
 
-const install = 'npm i napi-zig-image'
+const install = 'npm i @hunghg255/napi-zig-image'
 const copied = ref(false)
 async function copy() {
   try {
