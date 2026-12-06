@@ -88,5 +88,13 @@
   ],
   "engines": {
     "node": ">=22"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/hunghg255/napi-zig-image.git"
+  },
+  "homepage": "https://hunghg255.github.io/napi-zig-image/",
+  "bugs": {
+    "url": "https://github.com/hunghg255/napi-zig-image/issues"
   }
 }

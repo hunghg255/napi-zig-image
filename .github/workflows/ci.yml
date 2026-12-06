@@ -1,5 +1,6 @@
 # Build every target on one Linux runner (Zig cross-compiles), test the
-# binaries on each OS, and publish to npm when a v* tag is pushed.
+# binaries on each OS, and publish to npm when a v* tag is pushed (by hand,
+# or by release.yml), then create the GitHub release.
 #
 # Every binary, darwin-x64 included, is cross-compiled by the build job:
 # no Intel Mac is needed to build. The darwin-x64 binary is tested on an
@@ -23,6 +24,9 @@ on:
     branches: ['**']
     tags: ['v*']
   pull_request:
+  # release.yml starts this on the tag it creates (a tag pushed with the
+  # workflow's own token starts no workflow by itself).
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -158,10 +162,26 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: read
+      # (contents: write for the GitHub release.)
+      contents: write
       id-token: write
     steps:
       - uses: actions/checkout@v7
+      # The tag must name the version in package.json: v0.2.0 for 0.2.0.
+      # A prerelease version (0.2.0-beta.1) goes to the "next" dist-tag
+      # instead of "latest", and its GitHub release is a prerelease.
+      - name: Check the tag against package.json
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match package.json version $version (expected v$version)"
+            exit 1
+          fi
+          case "$version" in
+            *-*) echo "dist_tag=next" >> "$GITHUB_OUTPUT"; echo "prerelease=--prerelease" >> "$GITHUB_OUTPUT" ;;
+            *) echo "dist_tag=latest" >> "$GITHUB_OUTPUT"; echo "prerelease=" >> "$GITHUB_OUTPUT" ;;
+          esac
       # Node.js 24: its npm (11.5.1 or later) publishes with trusted
       # publishing. No cache in a job that can publish.
       - uses: actions/setup-node@v7
@@ -186,8 +206,19 @@ jobs:
       # (Trusted publishing makes the provenance statement anyway; with a
       # token, --provenance asks for it. A private repository gets none:
       # remove --provenance there.)
-      - run: npx napi-zig publish --provenance
+      - run: npx napi-zig publish --provenance --tag ${{ steps.version.outputs.dist_tag }}
         env:
           # Empty without the secret: npm then sends no token (until trusted
           # publishing gives it one).
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+      # A GitHub release for the tag, with notes from the merged pull
+      # requests since the previous tag (once: a re-run skips it).
+      - name: GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "release $GITHUB_REF_NAME exists"
+          else
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --title "$GITHUB_REF_NAME" ${{ steps.version.outputs.prerelease }}
+          fi
