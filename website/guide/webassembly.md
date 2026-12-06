@@ -147,7 +147,7 @@ CORS headers. Self-hosting them is the simple way out.
   skips their tests on wasm.
 
 `npm run test:wasm` runs the whole test suite against the WebAssembly
-build: 329 tests pass.
+build: 333 tests pass.
 
 ## Size, speed and support
 
@@ -157,6 +157,18 @@ The module is about 8.8 MB (2.6 MB gzipped); upstream's is 12.2 MB
 in libjpeg, libaom and FreeType's rasterizer), which every engine with wasm
 threads supports: Node.js 22+, Chrome 95+, Firefox 100+, Safari 16.4+. Its
 memory grows up to 4 GiB.
+
+Every `Transformer` tells the JS engine how much of that memory it holds
+(its input, decoded pixels and overlays), and so does every returned
+`Buffer` (a view of the module's memory), so that the garbage collector
+collects them in time. emnapi's `napi_adjust_external_memory` only counts
+those bytes, so the count is mirrored by untouched 32 MiB `ArrayBuffer`s,
+which the engine does count (they take address space, not RSS). A
+long-running loop such as `await Transformer.fromSvg(svg).rawPixels()`
+used to stop with "Out of memory" after about 125 calls (upstream's wasm
+build still does); it now runs on at a few hundred MB. Finalizers only run
+when the event loop turns: a loop of `*Sync()` calls that never awaits
+holds every `Transformer` it makes until it yields.
 
 It runs about 2-4× slower than the native build, and on par with or faster
 than upstream's wasm build; see the

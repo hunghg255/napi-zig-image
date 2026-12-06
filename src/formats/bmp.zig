@@ -594,22 +594,36 @@ pub fn encode(img: Image, msg: *Message) util.EncodeError![]u8 {
     if (palette_colors > 0) {
         for (0..256) |v| try out.write(&.{ @intCast(v), @intCast(v), @intCast(v), 0 });
     }
+    // The pixel rows, bottom-up, written in place: the buffer was sized
+    // for the whole file up front.
+    std.debug.assert(out.len() == data_offset);
+    out.list.items.len = data_offset + image_size;
+    const dst_all = out.list.items[data_offset..];
     const bpp = img.color.bytesPerPixel();
     const stride = img.stride();
-    var y = h;
-    while (y > 0) {
-        y -= 1;
-        const row = img.data[y * stride ..][0..stride];
-        var i: usize = 0;
-        while (i < row.len) : (i += bpp) {
-            const p = row[i..][0..bpp];
-            switch (img.color) {
-                .Rgb8 => try out.write(&.{ p[2], p[1], p[0] }),
-                .Rgba8 => try out.write(&.{ p[2], p[1], p[0], p[3] }),
-                else => try out.byte(p[0]),
-            }
+    const row_out: usize = @intCast(padded_row);
+    for (0..h) |r| {
+        const row = img.data[(h - 1 - r) * stride ..][0..stride];
+        const dst = dst_all[r * row_out ..][0..row_out];
+        switch (img.color) {
+            .Rgba8 => for (std.mem.bytesAsSlice(u32, dst[0..stride]), std.mem.bytesAsSlice(u32, row)) |*d, s| {
+                // RGBA -> BGRA (byte order, whatever the host's).
+                const v = std.mem.littleToNative(u32, s);
+                d.* = std.mem.nativeToLittle(u32, (v & 0xff00ff00) | ((v & 0xff) << 16) | ((v >> 16) & 0xff));
+            },
+            .Rgb8 => {
+                var i: usize = 0;
+                while (i < stride) : (i += 3) {
+                    dst[i] = row[i + 2];
+                    dst[i + 1] = row[i + 1];
+                    dst[i + 2] = row[i];
+                }
+            },
+            else => for (dst[0..w], 0..) |*d, x| {
+                d.* = row[x * bpp];
+            },
         }
-        for (0..pad) |_| try out.byte(0);
+        @memset(dst[row_out - pad ..], 0);
     }
     return out.finish();
 }

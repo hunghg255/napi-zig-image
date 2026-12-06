@@ -44,8 +44,8 @@ the AVIF, TIFF and BMP inputs are that PNG encoded by @napi-rs/image.
 
 | Operation | napi-zig-image | @napi-rs/image | sharp | Output size (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| decode PNG | 6.49 ms | 7.18 ms | 9.85 ms | |
-| decode JPEG | 4.90 ms | 5.34 ms | 12.01 ms | |
+| decode PNG | **4.62 ms** | 5.49 ms | 8.92 ms | |
+| decode JPEG | **3.77 ms** | 4.40 ms | 12.27 ms | |
 | resize Lanczos3 → 256 (`resize`) | **3.94 ms** | 9.03 ms | 7.62 ms | |
 | resize Lanczos3 → 256 (`fastResize`) | 2.96 ms | 3.07 ms | 7.07 ms | |
 | encode PNG (default options) | **29.88 ms** | 36.63 ms | 35.39 ms | 1222088 / 1218839 / 1220643 B |
@@ -54,10 +54,10 @@ the AVIF, TIFF and BMP inputs are that PNG encoded by @napi-rs/image.
 | encode WebP lossless | 241.25 ms | 220.23 ms | 282.73 ms | 689076 / 689076 / 689410 B |
 | encode AVIF (q80, speed 5, 4:4:4) | 1168.90 ms | 1092.55 ms | 4129.07 ms | 154047 / 153913 / 122565 B |
 | decode AVIF | 37.81 ms | 37.40 ms | 51.51 ms | |
-| encode TIFF | 1.84 ms | 1.44 ms | 6.61 ms (LZW) | 2789614 / 2789614 / 132336 B |
-| decode TIFF | 1.41 ms | 1.75 ms | 2.47 ms | |
-| encode BMP | 2.41 ms | 2.77 ms | | 2789498 B (both) |
-| decode BMP | **1.86 ms** | 3.37 ms | | |
+| encode TIFF | 1.09 ms | 0.97 ms | 5.18 ms (LZW) | 2789614 / 2789614 / 132336 B |
+| decode TIFF | **1.09 ms** | 1.34 ms | 2.22 ms | |
+| encode BMP | **1.17 ms** | 1.65 ms | | 2789498 B (both) |
+| decode BMP | **1.68 ms** | 2.09 ms | | |
 | decode JXL (lossy, distance 1) | **10.88 ms** | 19.60 ms | | |
 | decode JXL (lossless) | **40.50 ms** | 123.90 ms | | |
 | `fromSvg(debian).rawPixels()` | **6.60 ms** | 17.20 ms | 15.15 ms | |
@@ -65,7 +65,11 @@ the AVIF, TIFF and BMP inputs are that PNG encoded by @napi-rs/image.
 
 sharp's prebuilt libvips has no BMP and no JPEG XL support. The JXL rows
 and `fromSvg(debian).rawPixels()` were measured again after the
-performance round (zig and rs columns from the same run).
+performance round (zig and rs columns from the same run). The PNG, JPEG,
+TIFF and BMP decode and TIFF and BMP encode rows were measured again after
+the allocator started keeping a few freed image-sized blocks for the next
+calls (fewer page faults; medians of three runs, zig and rs columns from
+the same runs).
 
 </details>
 

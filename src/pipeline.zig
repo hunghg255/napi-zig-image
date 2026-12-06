@@ -106,12 +106,21 @@ pub const Source = struct {
     /// are freed then) and reported once `with_exif` is asked for.
     pending_exif: []const exif.Entry = &.{},
     pending_orientation: ?u16 = null,
+    /// The memory it holds (input and decoded pixels, as
+    /// `codecs.heapCost`), for the engine's accounting (extmem.zig); kept
+    /// up to date by whichever thread changes them.
+    footprint: std.atomic.Value(usize) = .init(0),
+    /// JS thread only: how many bytes the engine was told the
+    /// `Transformer` whose source this is holds (its overlays included),
+    /// and whether that `Transformer` is still alive (see extmem.zig).
+    reported: usize = 0,
+    tracked: bool = false,
 
     /// Copies `bytes`: the JS buffer may change or go away.
     pub fn fromBytes(bytes: []const u8) !*Source {
         const self = try gpa.create(Source);
         errdefer gpa.destroy(self);
-        self.* = .{ .bytes = try gpa.dupe(u8, bytes) };
+        self.* = .{ .bytes = try gpa.dupe(u8, bytes), .footprint = .init(codecs.heapCost(bytes.len)) };
         return self;
     }
 
@@ -124,7 +133,7 @@ pub const Source = struct {
     /// An already decoded image reported as `format` (`fromSvg`: "svg").
     pub fn fromImageAs(img: Image, format: Format) !*Source {
         const self = try gpa.create(Source);
-        self.* = .{ .bytes = &.{}, .decoded = img, .format = format, .exif_parsed = true };
+        self.* = .{ .bytes = &.{}, .decoded = img, .format = format, .exif_parsed = true, .footprint = .init(codecs.heapCost(img.data.len)) };
         return self;
     }
 
@@ -230,6 +239,12 @@ pub const Source = struct {
         // decode time.
         gpa.free(self.bytes);
         self.bytes = &.{};
+        self.footprint.store(codecs.heapCost(img.data.len), .release);
+    }
+
+    /// The memory held, as of the last decode.
+    pub fn held(self: *const Source) usize {
+        return self.footprint.load(.acquire);
     }
 };
 
@@ -288,6 +303,13 @@ pub const Args = struct {
     pub fn deinit(self: *Args) void {
         for (self.overlay.items) |item| item.source.release();
         self.overlay.deinit(gpa);
+    }
+
+    /// The memory the overlay sources hold.
+    pub fn overlayBytes(self: *const Args) usize {
+        var n: usize = 0;
+        for (self.overlay.items) |item| n +|= item.source.held();
+        return n;
     }
 
     pub fn pushOverlay(self: *Args, item: Item) !void {

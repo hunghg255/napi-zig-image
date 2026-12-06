@@ -49,8 +49,8 @@ inputs are that PNG encoded by `@napi-rs/image` with default options.
 
 | Operation | napi-zig-image | @napi-rs/image | sharp | Output size (zig / rs / sharp) |
 | --- | ---: | ---: | ---: | --- |
-| decode PNG | 5.90 ms | 5.42 ms | 8.86 ms | |
-| decode JPEG | 4.61 ms | 5.30 ms | 13.01 ms | |
+| decode PNG² | **4.62 ms** | 5.49 ms | 8.92 ms | |
+| decode JPEG² | **3.77 ms** | 4.40 ms | 12.27 ms | |
 | resize Lanczos3 → 256 (`resize`) | **3.48 ms** | 8.71 ms | 6.88 ms | |
 | resize Lanczos3 → 256 (`fastResize`) | **2.09 ms** | 2.98 ms | 7.19 ms | |
 | encode PNG (default options) | **29.92 ms** | 34.73 ms | 33.55 ms | 1222088 / 1218839 / 1220643 B |
@@ -59,10 +59,10 @@ inputs are that PNG encoded by `@napi-rs/image` with default options.
 | encode WebP lossless | 235.81 ms | 234.18 ms | 306.53 ms | 689076 / 689076 / 689410 B |
 | encode AVIF (default options: q80, speed 5, 4:4:4) | 1027.99 ms | 1056.83 ms | 4093.15 ms | 154047 / 153913 / 122565 B |
 | decode AVIF | 38.05 ms | 35.14 ms | 48.93 ms | |
-| encode TIFF | 1.80 ms | 1.42 ms | 5.27 ms (LZW) | 2789614 / 2789614 / 132336 B |
-| decode TIFF | **1.01 ms** | 1.44 ms | 2.49 ms | |
-| encode BMP | 2.49 ms | 2.32 ms | (no BMP) | 2789498 B (both) |
-| decode BMP | **1.66 ms** | 2.46 ms | (no BMP) | |
+| encode TIFF² | 1.09 ms | 0.97 ms | 5.18 ms (LZW) | 2789614 / 2789614 / 132336 B |
+| decode TIFF² | **1.09 ms** | 1.34 ms | 2.22 ms | |
+| encode BMP² | **1.17 ms** | 1.65 ms | (no BMP) | 2789498 B (both) |
+| decode BMP² | **1.68 ms** | 2.09 ms | (no BMP) | |
 | encode ICO (256x170, PNG entry) | 0.44 ms | 0.46 ms | (no ICO) | 84919 B (both) |
 | decode JXL (lossy, distance 1)¹ | **10.21 ms** | 17.86 ms | (no JXL) | |
 | decode JXL (lossless)¹ | **39.51 ms** | 122.31 ms | (no JXL) | |
@@ -72,6 +72,56 @@ inputs are that PNG encoded by `@napi-rs/image` with default options.
 encoder at effort 7. sharp's prebuilt libvips has no JPEG XL support.
 libjxl decodes on a pool of up to 8 threads here (one decode at a time);
 jxl-rs decodes on one.
+
+² Measured again after the large-block cache (next section): the median
+of three `BENCH_FILTER='TIFF|BMP|decode PNG|decode JPEG'` runs for the
+napi-zig-image and @napi-rs/image columns; sharp's from three full runs.
+
+### Before / after the large-block cache
+
+Encoding a 2.8 MB TIFF or BMP was slower than upstream because of page
+faults, not the encoders: the source copy (`fromRgbaPixels`), the result
+handed to JS and the decoded pixels are blocks of the image's size, V8
+frees them in bursts when it collects the `Transformer`s and `Buffer`s,
+and glibc gives the free top of its heaps back to the kernel (`brk`,
+`MADV_DONTNEED`) past its trim threshold, so the next calls fault every
+page in again (about 700 faults per 2.8 MB block). The allocator now keeps
+up to 8 freed blocks of 256 KB or more (32 MB at most, the oldest freed
+first; Linux only) for the next allocations of about the same size; blocks
+glibc mapped on their own still go back to `free`, so that its mmap
+threshold adapts as before. malloc's own settings are left alone. The BMP
+encoder also writes its pixel rows straight into the output, sized up
+front, instead of appending pixel by pixel (that is most of its gain on
+WebAssembly, where the cache is off: 2.6 → 1.5 ms per encode, upstream's
+wasm build 3.9 ms). Outputs are byte-identical to before.
+
+Page faults (`process.resourceUsage().minorPageFault`) and median time
+per call, one call at a time, each case in its own process (400 calls
+after a warm-up), median of three processes; the same binaries as above,
+"before" being commit 5604d73:
+
+| Operation | before | after | @napi-rs/image |
+| --- | ---: | ---: | ---: |
+| encode TIFF (`fromRgbaPixels(..).tiff()`) | 676, 2.03 ms | **84, 1.14 ms** | 446, 2.11 ms |
+| encode BMP (`fromRgbaPixels(..).bmp()`) | 980, 2.71 ms | **98, 1.62 ms** | 496, 2.57 ms |
+| `fromRgbaPixels(..).rawPixels()` | 980, 2.33 ms | **89, 1.14 ms** | 426, 1.98 ms |
+| decode PNG (`rawPixels()`) | 929, 6.14 ms | **215, 4.77 ms** | 736, 6.96 ms |
+| decode JPEG | 718, 4.98 ms | **106, 3.77 ms** | 563, 5.61 ms |
+| decode TIFF | 278, 1.16 ms | 46, 1.27 ms | 662, 2.35 ms |
+| decode BMP | 803, 3.26 ms | 475, 2.88 ms | 735, 3.69 ms |
+| encode PNG | 862, 27.83 ms | 112, 26.97 ms | 311, 34.16 ms |
+| resize Lanczos3 → 256 | 385, 3.25 ms | 387, 3.25 ms | 526, 8.84 ms |
+| encode JPEG q90 | 399, 6.32 ms | 398, 6.32 ms | 606, 17.95 ms |
+
+In `micro.mjs` (three full runs each, medians), before → after: encode
+TIFF 1.75 → 0.96 ms (upstream 1.26), encode BMP 2.10 → 1.30 ms (1.96),
+decode PNG 6.59 → 4.81 ms (5.76); the other rows are unchanged within the
+noise except decode TIFF and BMP, which fault far less but are not faster:
+1.02 → 1.36 ms and 1.42 → 1.77 ms in the full runs, 1.32 → 1.09 ms and
+1.54 → 1.68 ms in the filtered ones (still ahead of upstream). Writing a
+decoded image into a reused, cache-cold block costs about what faulting in
+fresh, just-zeroed pages did. A process keeps at most 32 MB in the cache after its last call; peak
+RSS in these runs did not change.
 
 ### Before / after the performance pass on the codecs and WebAssembly
 
@@ -99,11 +149,12 @@ Outputs that were byte-identical to upstream still are; ICO and PNG with
 
 The PNG and JPEG decode, quantizer, TIFF and BMP differences are within
 the noise; the native changes of this round are the JXL thread pool and
-fdeflate. TIFF and BMP encodes stay behind upstream by about 0.3-0.6 ms:
-the time is mostly page faults of the 2.8 MB input copy and output
+fdeflate. TIFF and BMP encodes stayed behind upstream by about 0.3-0.6
+ms: the time was mostly page faults of the 2.8 MB input copy and output
 (`process.resourceUsage().minorPageFault`: about 850 per encode here, 250
 upstream), which depend on how glibc's malloc trims and reuses its arenas
-for each library's allocation pattern, not on the encoder. The linux-x64
+for each library's allocation pattern, not on the encoder (fixed since by
+the large-block cache, above). The linux-x64
 binary grew from 14,235,832 to 14,389,128 bytes (+153 KB, mostly the C
 codecs at `-O3`).
 
@@ -199,9 +250,12 @@ runs.
 - The text pages are left out of the wasm table: neither wasm build has
   fonts (WASI has no system fonts), so both draw only the background.
 - `--wasm` runs each case in its own process (as above): in one long
-  process both wasm builds run out of their 4 GB memory, because Node.js
-  does not know about the memory the wasm side holds for each
-  `Transformer` and collects them too late.
+  process upstream's wasm build runs out of its 4 GB memory, because
+  Node.js does not know about the memory the wasm side holds for each
+  `Transformer` and collects them too late. This package's build used to
+  as well; its `Transformer`s and `Buffer`s now report that memory
+  (`src/extmem.zig`), and a loop of 4000x3000 renders stays under 600 MB
+  of wasm memory.
 - What changed: plutovg's rasterizer keeps a band's cells in a dense array
   with a bitmap of the cells in use (reused within a canvas); source-over
   of solid colors and of gradient / image rows works on 8 pixels at a
@@ -246,8 +300,10 @@ transcode.
 - **TIFF and BMP** here are uncompressed 2.8 MB files: the time is mostly
   memory traffic (allocating, filling and copying the image out to a
   `Buffer`), so it depends on whether fresh pages are faulted in. A
-  `Transformer` frees its copy of the input as soon as it is decoded, so the
-  output `Buffer` reuses those pages. The encoded bytes are identical to
+  `Transformer` frees its copy of the input as soon as it is decoded, and
+  the allocator keeps a few freed image-sized blocks for the next calls
+  (see "Before / after the large-block cache"), so the output `Buffer`
+  mostly reuses pages already mapped. The encoded bytes are identical to
   upstream's.
 
 - **JPEG encode**: upstream encodes with image-rs' pure-Rust baseline

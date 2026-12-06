@@ -14,6 +14,15 @@ const Image = image.Image;
 /// through `napi.OwnedBuffer`, or by `Image.deinit`).
 pub const malloc_allocator: std.mem.Allocator = .{ .ptr = undefined, .vtable = &malloc_vtable };
 
+/// The memory a `malloc_allocator` block of `len` bytes takes, near
+/// enough. WebAssembly's heap (napi-zig's `malloc` over `napi.wasm_heap`)
+/// puts a 16-byte header in front of every block and serves it from a
+/// power-of-two slot: 10 MB of pixels take 16 MiB there. Elsewhere, `len`.
+pub fn heapCost(len: usize) usize {
+    if (len == 0 or !@import("builtin").cpu.arch.isWasm()) return len;
+    return std.math.ceilPowerOfTwo(usize, len +| 16) catch std.math.maxInt(usize);
+}
+
 const malloc_vtable: std.mem.Allocator.VTable = .{
     .alloc = mallocAlloc,
     .resize = std.mem.Allocator.noResize,
@@ -45,7 +54,10 @@ const posix_memalign = if (@import("builtin").os.tag == .wasi) struct {
 
 fn mallocAlloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, _: usize) ?[*]u8 {
     const a = alignment.toByteUnits();
-    if (a <= malloc_align) return @ptrCast(std.c.malloc(@max(len, 1)) orelse return null);
+    if (a <= malloc_align) {
+        if (BigCache.enabled and len >= BigCache.min_size) if (big_cache.take(len)) |p| return p;
+        return @ptrCast(std.c.malloc(@max(len, 1)) orelse return null);
+    }
     if (!has_memalign) return null;
     var ptr: ?*anyopaque = null;
     if (posix_memalign(&ptr, @max(a, @sizeOf(usize)), @max(len, 1)) != 0) return null;
@@ -58,9 +70,114 @@ fn mallocRemap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_le
     return @ptrCast(std.c.realloc(memory.ptr, @max(new_len, 1)) orelse return null);
 }
 
-fn mallocFree(_: *anyopaque, memory: []u8, _: std.mem.Alignment, _: usize) void {
+fn mallocFree(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, _: usize) void {
+    if (BigCache.enabled and memory.len >= BigCache.min_size and alignment.toByteUnits() <= malloc_align) {
+        if (big_cache.put(memory.ptr)) return;
+    }
     std.c.free(memory.ptr);
 }
+
+// --- large-block cache -------------------------------------------------------
+
+/// A few recently freed large blocks (pixel buffers, encoder outputs), kept
+/// for the next allocations of about the same size instead of going back to
+/// `free`.
+///
+/// A call typically allocates two or three blocks of the image's size (the
+/// source pixels, the result handed to JS, a conversion), and they are
+/// freed in bursts, when V8 collects the `Transformer`s and `Buffer`s. glibc
+/// then finds tens of megabytes free at the top of a heap and gives them
+/// back to the kernel (`brk`, `MADV_DONTNEED`), so the next calls fault
+/// every page in again: about 700 page faults per 2.8 MB block, which cost
+/// more than encoding a TIFF or BMP. Blocks kept here stay mapped. malloc's
+/// own (process-wide) settings are left alone.
+///
+/// Bounded by `max_blocks` and `max_bytes` (the blocks kept longest make
+/// room for new ones), shared by every thread behind a spin lock (held for
+/// a few loads and stores). Linux only: glibc and musl have
+/// `malloc_usable_size` for a block's real capacity. Every block is a plain
+/// malloc block, so whoever ends up owning one may still `free` it.
+const BigCache = struct {
+    const enabled = @import("builtin").os.tag == .linux;
+    /// Smaller blocks are left to malloc's free lists.
+    const min_size: usize = 256 * 1024;
+    const glibc = @import("builtin").abi.isGnu();
+    const max_blocks = 8;
+    /// All blocks together.
+    const max_bytes: usize = 32 * 1024 * 1024;
+
+    lock: std.atomic.Value(bool) = .init(false),
+    ptrs: [max_blocks][*]u8 = undefined,
+    caps: [max_blocks]usize = undefined,
+    count: usize = 0,
+    bytes: usize = 0,
+
+    fn acquire(self: *BigCache) void {
+        while (self.lock.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
+    }
+
+    fn release(self: *BigCache) void {
+        self.lock.store(false, .release);
+    }
+
+    /// The smallest kept block that holds `len` bytes without wasting more
+    /// than a quarter of it.
+    fn take(self: *BigCache, len: usize) ?[*]u8 {
+        self.acquire();
+        defer self.release();
+        var best: ?usize = null;
+        for (self.caps[0..self.count], 0..) |cap, i| {
+            if (cap < len or cap - len > len / 4) continue;
+            if (best == null or cap < self.caps[best.?]) best = i;
+        }
+        const i = best orelse return null;
+        const p = self.ptrs[i];
+        self.remove(i);
+        return p;
+    }
+
+    /// Keeps `ptr`, making room by freeing the blocks kept longest (blocks
+    /// of a size nobody asks for again do not stay). False when the block
+    /// alone is over the limit.
+    fn put(self: *BigCache, ptr: [*]u8) bool {
+        const cap = std.c.malloc_usable_size(ptr);
+        // glibc: a block it mapped on its own (usable size: whole pages
+        // less a 16-byte header, which a heap block's never is, being 8
+        // more than a multiple of 16) goes back to `free`, which
+        // unmaps it and raises malloc's mmap threshold to its size, so
+        // that later blocks that large come from the heap and can be kept.
+        // Holding on to it would leave the threshold low and every block
+        // missed here freshly mapped.
+        if (glibc and (cap + 16) % 4096 == 0) return false;
+        if (cap > max_bytes) return false;
+        var evicted: [max_blocks][*]u8 = undefined;
+        var n: usize = 0;
+        {
+            self.acquire();
+            defer self.release();
+            while (self.count == max_blocks or cap > max_bytes - self.bytes) : (n += 1) {
+                evicted[n] = self.ptrs[0];
+                self.remove(0);
+            }
+            self.ptrs[self.count] = ptr;
+            self.caps[self.count] = cap;
+            self.count += 1;
+            self.bytes += cap;
+        }
+        for (evicted[0..n]) |p| std.c.free(p);
+        return true;
+    }
+
+    /// (Keeps the others in the order they came.)
+    fn remove(self: *BigCache, i: usize) void {
+        self.bytes -= self.caps[i];
+        self.count -= 1;
+        std.mem.copyForwards([*]u8, self.ptrs[i..self.count], self.ptrs[i + 1 .. self.count + 1]);
+        std.mem.copyForwards(usize, self.caps[i..self.count], self.caps[i + 1 .. self.count + 1]);
+    }
+};
+
+var big_cache: BigCache = .{};
 
 // --- format sniffing (image-rs `guess_format` magic bytes) --------------------
 
@@ -330,6 +447,38 @@ test "malloc_allocator: 128-bit integers and over-aligned blocks" {
         try std.testing.expect(std.mem.isAligned(@intFromPtr(buf.ptr), a));
         @memset(buf, 7);
     }
+}
+
+test "malloc_allocator: large blocks are reused, within bounds" {
+    if (!BigCache.enabled) return error.SkipZigTest;
+    const gpa = malloc_allocator;
+    // (glibc may map the first block on its own, which is not kept: it
+    // comes from the heap once that block has been freed.)
+    var hit = false;
+    for (0..3) |_| {
+        const a = try gpa.alloc(u8, 3 << 20);
+        @memset(a, 1);
+        const a_ptr = a.ptr;
+        gpa.free(a);
+        // The same size: the kept block.
+        const b = try gpa.alloc(u8, 3 << 20);
+        defer gpa.free(b);
+        if (b.ptr == a_ptr) hit = true;
+    }
+    try std.testing.expect(hit);
+    // Much smaller: not that block (too much of it would be wasted).
+    const big = try gpa.alloc(u8, 3 << 20);
+    const big_ptr = big.ptr;
+    gpa.free(big);
+    const small = try gpa.alloc(u8, 1 << 20);
+    try std.testing.expect(small.ptr != big_ptr);
+    gpa.free(small);
+    // Never more than the limits.
+    var blocks: [BigCache.max_blocks + 2][]u8 = undefined;
+    for (&blocks) |*blk| blk.* = try gpa.alloc(u8, 6 << 20);
+    for (blocks) |blk| gpa.free(blk);
+    try std.testing.expect(big_cache.bytes <= BigCache.max_bytes);
+    try std.testing.expect(big_cache.count <= BigCache.max_blocks);
 }
 
 test "guessFormat" {
