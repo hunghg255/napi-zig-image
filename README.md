@@ -121,6 +121,13 @@ Nothing at the moment: every feature of the API is ported.
   times, for baseline x86-64, x86-64-v3 (AVX2) and x86-64-v4 (AVX-512), and
   pick one at run time (`src/simd.zig`); every level gives the same bytes.
   `NZI_SIMD=baseline` or `NZI_SIMD=x86-64-v3` caps the level.
+- **Memory** (Linux): up to 8 freed blocks of 256 KB or more (32 MB at
+  most) are kept for the next calls instead of going back to `free`, so
+  image-sized buffers are not faulted in again on every call; malloc's
+  process-wide settings are untouched. Re-measured with this (median per
+  call, one at a time, `bench/README.md`): encode TIFF 1.75 → 0.96 ms
+  (upstream 1.26), encode BMP 2.10 → 1.30 ms (upstream 1.96), decode PNG
+  6.59 → 4.81 ms (upstream 5.76).
 - **AVIF** tunes libaom for SSIM, as upstream's libavif 1.0 does (libavif
   1.4 would pick libaom's newer "iq" tune), so file sizes and encode times
   are close to upstream's; the bytes are not identical (libaom 3.15 here,

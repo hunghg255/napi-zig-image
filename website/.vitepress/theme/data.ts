@@ -45,8 +45,10 @@ export const BENCH: Record<string, BenchSet> = {
     higherIsBetter: false,
     series: ['zig', 'rs', 'sharp'],
     rows: [
-      { label: 'decode PNG', vi: 'giải mã PNG', values: [6.49, 7.18, 9.85] },
-      { label: 'decode JPEG', vi: 'giải mã JPEG', values: [4.9, 5.34, 12.01] },
+      // (The PNG, JPEG, TIFF and BMP decode rows were re-measured after the
+      // large-block cache; see bench/README.md.)
+      { label: 'decode PNG', vi: 'giải mã PNG', values: [4.62, 5.49, 8.92] },
+      { label: 'decode JPEG', vi: 'giải mã JPEG', values: [3.77, 4.4, 12.27] },
       { label: 'resize Lanczos3 → 256', values: [3.94, 9.03, 7.62] },
       { label: 'fastResize Lanczos3 → 256', values: [2.96, 3.07, 7.07] },
       { label: 'encode PNG', vi: 'mã hoá PNG', values: [29.88, 36.63, 35.39] },
@@ -55,8 +57,8 @@ export const BENCH: Record<string, BenchSet> = {
       { label: 'encode WebP lossless', vi: 'mã hoá WebP lossless', values: [241.25, 220.23, 282.73] },
       { label: 'encode AVIF (q80, speed 5)', vi: 'mã hoá AVIF (q80, speed 5)', values: [1168.9, 1092.55, 4129.07] },
       { label: 'decode AVIF', vi: 'giải mã AVIF', values: [37.81, 37.4, 51.51] },
-      { label: 'decode TIFF', vi: 'giải mã TIFF', values: [1.41, 1.75, 2.47] },
-      { label: 'decode BMP', vi: 'giải mã BMP', values: [1.86, 3.37, null] },
+      { label: 'decode TIFF', vi: 'giải mã TIFF', values: [1.09, 1.34, 2.22] },
+      { label: 'decode BMP', vi: 'giải mã BMP', values: [1.68, 2.09, null] },
       { label: 'decode JXL (lossy)', vi: 'giải mã JXL (lossy)', values: [10.88, 19.6, null] },
       { label: 'fromSvg(debian).png()', values: [29.8, 33.92, 25.88] },
     ],
