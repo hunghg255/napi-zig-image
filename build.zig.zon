@@ -4,10 +4,10 @@
     .fingerprint = 0x18ab9de940712415,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
-        // zig fetch --save=napi git+https://github.com/hunghg255/napi-zig#v1.22.0
+        // zig fetch --save=napi git+https://github.com/hunghg255/napi-zig#v1.24.0
         .napi = .{
-            .url = "git+https://github.com/hunghg255/napi-zig#v1.22.0",
-            .hash = "napi-1.22.0-C3yal0w0DgB79GY7PiUi2rsPsHvwYHtpsLErTsg0MJJs",
+            .url = "git+https://github.com/hunghg255/napi-zig#v1.24.0",
+            .hash = "napi-1.24.0-C3yal3bVDgC-T0yrMG6B3Mvue47lRxiJNE8zO5CF3oOQ",
         },
     },
     .paths = .{ "build.zig", "build.zig.zon", "src", "deps", "LICENSE" },

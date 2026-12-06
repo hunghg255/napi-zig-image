@@ -316,7 +316,7 @@ at a few hundred MB. Finalizers only run when the event loop turns, so a
 fully synchronous loop (`*Sync()` without ever awaiting) still holds every
 `Transformer` it makes until it yields.
 
-How it is built, and the napi-zig 1.22 / Zig 0.17.1 problems worked around:
+How it is built, and the napi-zig / Zig 0.17.1 problems worked around:
 
 - napi-zig links no libc into a threaded wasm module, and Zig 0.17.1
   cannot build its own for one: `lib/c/malloc.zig` uses
@@ -325,12 +325,12 @@ How it is built, and the napi-zig 1.22 / Zig 0.17.1 problems worked around:
   `ZIG_LIB_DIR` on a copy of Zig's lib directory (symbolic links) whose
   `malloc.zig` compiles; `src/wasm_libc.zig` replaces libc's weak
   allocator symbols with thread-safe ones over napi-zig's heap.
-- napi-zig turns an export named `__napi_binding_target` into
-  `_NapiBindingTarget` (a leading `__` becomes `_`), so `index.js` and
-  `browser.mjs` add `__napiBindingTarget` themselves.
-- napi-zig's browser WASI answers `fd_prestat_get` with `ENOSYS`, which
-  makes wasi-libc's start-up scan of preopened directories exit with code
-  71; `src/c/wasm_preopens.c` keeps that scan out of the link.
+- `index.js` and `browser.mjs` add `__napiBindingTarget` themselves:
+  napi-zig before 1.23 turned a leading `__` in an export's name into `_`.
+- `src/c/wasm_preopens.c` keeps wasi-libc's start-up scan of preopened
+  directories out of the link: napi-zig's browser WASI before 1.23
+  answered `fd_prestat_get` with `ENOSYS`, which made that scan exit with
+  code 71. The module has no use for preopens either way.
 
 ## Building
 
