@@ -199,9 +199,12 @@ runs.
 - The text pages are left out of the wasm table: neither wasm build has
   fonts (WASI has no system fonts), so both draw only the background.
 - `--wasm` runs each case in its own process (as above): in one long
-  process both wasm builds run out of their 4 GB memory, because Node.js
-  does not know about the memory the wasm side holds for each
-  `Transformer` and collects them too late.
+  process upstream's wasm build runs out of its 4 GB memory, because
+  Node.js does not know about the memory the wasm side holds for each
+  `Transformer` and collects them too late. This package's build used to
+  as well; its `Transformer`s and `Buffer`s now report that memory
+  (`src/extmem.zig`), and a loop of 4000x3000 renders stays under 600 MB
+  of wasm memory.
 - What changed: plutovg's rasterizer keeps a band's cells in a dense array
   with a bitmap of the cells in use (reused within a canvas); source-over
   of solid colors and of gradient / image rows works on 8 pixels at a

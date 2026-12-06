@@ -268,7 +268,7 @@ What works: every codec and operation of the native build (PNG, JPEG,
 WebP, AVIF, JPEG XL, TIFF, BMP, ICO, PNM, DDS, HDR, TGA, SVG, the
 optimizers, every pixel operation), synchronously and asynchronously, with
 byte for byte the same output as the native build (AVIF too, at the same
-thread count; `npm run test:wasm` runs the whole suite, 329 tests pass).
+thread count; `npm run test:wasm` runs the whole suite, 333 tests pass).
 The differences:
 
 - **HEIC** fails with upstream's message ("only supported on macOS and
@@ -294,6 +294,20 @@ which every engine with wasm threads supports
 (Node.js 22+, this package's minimum; Chrome 95+, Firefox 100+, Safari 16.4+); its memory grows
 up to 4 GiB. Speed is about 2-4x below the native build, and on par with
 or faster than upstream's wasm build (`bench/README.md`).
+
+Every `Transformer` tells the JS engine how much memory it holds (its
+input, decoded pixels and overlays; on wasm, returned `Buffer`s too, which
+are views of the module's memory), so that the garbage collector collects
+them in time (`src/extmem.zig`). Natively that is
+`napi_adjust_external_memory`; on wasm, where emnapi only counts it, the
+count is mirrored by untouched 32 MiB `ArrayBuffer`s, which the engine
+does count. Without it, a long-running loop such as
+`await Transformer.fromSvg(svg).rawPixels()` ran the wasm build out of
+memory after about 125 calls ("Out of memory", as upstream's wasm build
+still does) and grew the native build to gigabytes of RSS; both now stay
+at a few hundred MB. Finalizers only run when the event loop turns, so a
+fully synchronous loop (`*Sync()` without ever awaiting) still holds every
+`Transformer` it makes until it yields.
 
 How it is built, and the napi-zig 1.22 / Zig 0.17.1 problems worked around:
 
@@ -364,12 +378,15 @@ library dependency.
 - `test/transformer-svg.test.mjs`: upstream's `transformer-svg.spec.mjs`.
 - `test/svg-parity.test.mjs`: `fromSvg()` compared with `@napi-rs/image`
   (sizes, errors, backgrounds, and rendering with a pixel metric).
+- `test/memory.test.mjs`: long loops of `Transformer`s stay within bounded
+  memory (the WebAssembly build ran out of memory in them before
+  `src/extmem.zig`).
 - `test/browser/`: the WebAssembly build in a module worker of a
   cross-origin isolated page in Chromium (Playwright): resize and encode.
 
 `npm run test:wasm` runs the suites with `NAPI_ZIG_IMAGE_FORCE_WASI=error`
 (the WebAssembly build only; `@napi-rs/image`, the reference, stays native):
-329 pass, 33 skipped (the 21 skipped natively on Linux, plus the 12 SVG
+333 pass, 33 skipped (the 21 skipped natively on Linux, plus the 12 SVG
 text cases).
 
 ## License
