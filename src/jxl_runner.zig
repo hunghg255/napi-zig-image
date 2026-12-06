@@ -66,7 +66,7 @@ fn startWorkers() void {
     const want: u32 = @intCast(@min(max_workers, cpus -| 1));
     var n: u32 = 0;
     while (n < want) : (n += 1) {
-        const t = std.Thread.spawn(.{ .stack_size = 1 << 20 }, worker, .{@as(usize, n + 1)}) catch break;
+        const t = std.Thread.spawn(.{ .stack_size = 4 << 20 }, worker, .{@as(usize, n + 1)}) catch break;
         t.detach();
     }
     workers = n;
