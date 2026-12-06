@@ -133,5 +133,5 @@ export function generate(ops: Op[], out: OutputSpec, isSvg: boolean, svgBackgrou
     }
   }
   const names = [...imports, ...[...enums].sort()]
-  return `import { ${names.join(', ')} } from 'napi-zig-image'\n\n${body}`
+  return `import { ${names.join(', ')} } from '@hunghg255/napi-zig-image'\n\n${body}`
 }

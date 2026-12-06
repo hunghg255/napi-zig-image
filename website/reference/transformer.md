@@ -1,7 +1,7 @@
 # Transformer
 
 ```ts
-import { Transformer } from 'napi-zig-image'
+import { Transformer } from '@hunghg255/napi-zig-image'
 ```
 
 A `Transformer` holds one image and a list of operations. The operations

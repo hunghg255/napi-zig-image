@@ -1,6 +1,6 @@
 # WebAssembly & browsers
 
-`napi-zig-image-wasm32-wasi-threads` is the whole library compiled to
+`@hunghg255/napi-zig-image-wasm32-wasi-threads` is the whole library compiled to
 WebAssembly with threads (shared memory and wasi-threads, like upstream's
 `wasm32-wasip1-threads` build), run by [emnapi](https://github.com/toyobayashi/emnapi).
 It has every codec and operation of the native build, with byte for byte
@@ -14,13 +14,13 @@ the same output.
 `__napiBindingTarget` reads `'wasm32-wasi'` instead of `'native'`.
 
 ```sh
-npm i napi-zig-image napi-zig-image-wasm32-wasi-threads
+npm i @hunghg255/napi-zig-image @hunghg255/napi-zig-image-wasm32-wasi-threads
 NAPI_ZIG_IMAGE_FORCE_WASI=error node app.mjs
 ```
 
 ## Browsers
 
-`import { Transformer } from 'napi-zig-image'` resolves to `browser.mjs`
+`import { Transformer } from '@hunghg255/napi-zig-image'` resolves to `browser.mjs`
 (the `"browser"` condition), which instantiates the wasm module on import.
 Three things are needed:
 
@@ -56,7 +56,7 @@ worker.onmessage = ({ data }) => {
 import { Buffer } from 'buffer'
 globalThis.Buffer = Buffer
 // A dynamic import, so that it runs after the line above.
-const { Transformer, ResizeFilterType } = await import('napi-zig-image')
+const { Transformer, ResizeFilterType } = await import('@hunghg255/napi-zig-image')
 
 self.onmessage = async ({ data }) => {
   const webp = await new Transformer(new Uint8Array(data))
@@ -90,7 +90,7 @@ The loader finds the `.wasm` and its thread worker with
 `new URL('./…', import.meta.url)`, the pattern Vite and webpack recognise:
 they copy both files and rewrite the URLs, with no configuration. esbuild
 and Rollup leave such URLs alone; for them the package has
-`napi-zig-image/wasm32-wasi-threads/load` (a `load()` that takes the
+`@hunghg255/napi-zig-image/wasm32-wasi-threads/load` (a `load()` that takes the
 URLs), `/wasm` (the module, to import as an asset) and `/worker` (the
 thread worker, to bundle as an entry point of its own). See napi-zig's
 WebAssembly guide for the details.

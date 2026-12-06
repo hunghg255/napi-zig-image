@@ -15,7 +15,7 @@ image to WebP, AVIF, JPEG or PNG, optimize PNGs, render SVGs. The site's
 sources are in [`website/`](./website).
 
 ```js
-import { Transformer, ResizeFilterType } from 'napi-zig-image'
+import { Transformer, ResizeFilterType } from '@hunghg255/napi-zig-image'
 
 const webp = await new Transformer(input)
   .rotate()                       // apply the EXIF orientation
@@ -248,7 +248,7 @@ a set of drawings with the metric above.
 
 ## WebAssembly
 
-The `napi-zig-image-wasm32-wasi-threads` package is the whole library built
+The `@hunghg255/napi-zig-image-wasm32-wasi-threads` package is the whole library built
 for WebAssembly with threads (shared memory and wasi-threads, like
 upstream's `wasm32-wasip1-threads` build), run by
 [emnapi](https://github.com/toyobayashi/emnapi).
@@ -258,7 +258,7 @@ upstream's `wasm32-wasip1-threads` build), run by
   `NAPI_RS_FORCE_WASI`; `=error` loads nothing else). `__napiBindingTarget`
   says which build loaded: `'native'` or `'wasm32-wasi'` (upstream's name
   for its threaded build).
-- **Browsers**: `import { Transformer } from 'napi-zig-image'` resolves to
+- **Browsers**: `import { Transformer } from '@hunghg255/napi-zig-image'` resolves to
   `browser.mjs` (the `"browser"` condition), which instantiates the wasm
   package on import. As upstream's, it needs a cross-origin isolated page
   (`Cross-Origin-Opener-Policy: same-origin`,
@@ -268,7 +268,7 @@ upstream's `wasm32-wasip1-threads` build), run by
   `globalThis` before it is imported (the encoders return `Buffer`s). The
   `.wasm` and the thread worker are found with `new URL(...,
   import.meta.url)` (Vite and webpack copy them); for esbuild and Rollup,
-  `napi-zig-image/wasm32-wasi-threads/load`, `/wasm` and `/worker` are
+  `@hunghg255/napi-zig-image/wasm32-wasi-threads/load`, `/wasm` and `/worker` are
   there (see napi-zig's WebAssembly guide).
 
 What works: every codec and operation of the native build (PNG, JPEG,

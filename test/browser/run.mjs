@@ -3,8 +3,8 @@
 //
 // Serves the repository over HTTP with cross-origin isolation headers (the
 // threaded build needs SharedArrayBuffer), lays the package out as it is
-// published - 'napi-zig-image' is browser.mjs, and its wasm package
-// 'napi-zig-image-wasm32-wasi-threads' is the build's files - and opens
+// published - '@hunghg255/napi-zig-image' is browser.mjs, and its wasm package
+// '@hunghg255/napi-zig-image-wasm32-wasi-threads' is the build's files - and opens
 // test/browser/index.html in headless Chromium through Playwright; its
 // worker resizes and encodes an image (test/browser/worker.mjs). Bare
 // specifiers are rewritten to paths, as a bundler's dev server does.
@@ -21,7 +21,7 @@ import { fileURLToPath } from 'node:url'
 
 const require = createRequire(import.meta.url)
 const root = join(fileURLToPath(import.meta.url), '..', '..', '..')
-const WASM_PACKAGE = 'napi-zig-image-wasm32-wasi-threads'
+const WASM_PACKAGE = '@hunghg255/napi-zig-image-wasm32-wasi-threads'
 const entry = join(root, 'napi-zig-image.wasm32-wasi-threads.browser.mjs')
 
 let playwright = null
@@ -30,7 +30,7 @@ try {
 } catch {}
 
 const BARE = {
-  'napi-zig-image': '/browser.mjs',
+  '@hunghg255/napi-zig-image': '/browser.mjs',
   [WASM_PACKAGE]: '/napi-zig-image.wasm32-wasi-threads.browser.mjs',
   '@emnapi/core': '/node_modules/@emnapi/core/dist/emnapi-core.mjs',
   '@emnapi/runtime': '/node_modules/@emnapi/runtime/dist/emnapi.mjs',

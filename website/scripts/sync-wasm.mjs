@@ -10,7 +10,7 @@
 // - the demo's sample images (test/fixtures and assets/samples).
 //
 // There is no bundler between these files, so bare specifiers ('@emnapi/core',
-// 'napi-zig-image-wasm32-wasi-threads') are rewritten to relative paths, as
+// '@hunghg255/napi-zig-image-wasm32-wasi-threads') are rewritten to relative paths, as
 // test/browser/run.mjs does. The files go to wasm/<hash>/, a directory named
 // after their content, so a new build never mixes with a cached old one;
 // wasm/manifest.json names the directory and the sizes.
@@ -72,7 +72,7 @@ const emnapi = (pkg, file) => {
 }
 
 const BARE = {
-  'napi-zig-image-wasm32-wasi-threads': `./${PREFIX}.browser.mjs`,
+  '@hunghg255/napi-zig-image-wasm32-wasi-threads': `./${PREFIX}.browser.mjs`,
   '@emnapi/core': './emnapi-core.min.mjs',
   '@emnapi/runtime': './emnapi.min.mjs',
   '@emnapi/wasi-threads': './wasi-threads.min.mjs',

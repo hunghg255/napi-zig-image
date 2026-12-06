@@ -68,7 +68,7 @@ export default defineConfig({
     logo: '/logo.svg',
     socialLinks: [
       { icon: 'github', link: repo },
-      { icon: 'npm', link: 'https://www.npmjs.com/package/napi-zig-image' },
+      { icon: 'npm', link: 'https://www.npmjs.com/package/@hunghg255/napi-zig-image' },
     ],
     search: {
       provider: 'local',

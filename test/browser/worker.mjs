@@ -1,5 +1,5 @@
-// What the page's worker does: import 'napi-zig-image' (its browser entry,
-// browser.mjs, which loads the napi-zig-image-wasm32-wasi-threads package)
+// What the page's worker does: import '@hunghg255/napi-zig-image' (its browser entry,
+// browser.mjs, which loads the @hunghg255/napi-zig-image-wasm32-wasi-threads package)
 // and resize + encode the test fixture, synchronously and on the wasm
 // threads (the async methods).
 
@@ -14,7 +14,7 @@ globalThis.Buffer ??= class Buffer extends Uint8Array {
     return value instanceof Buffer
   }
 }
-const { Transformer, ResizeFilterType, __napiBindingTarget } = await import('napi-zig-image')
+const { Transformer, ResizeFilterType, __napiBindingTarget } = await import('@hunghg255/napi-zig-image')
 
 const magic = (bytes, ...expected) => expected.every((b, i) => bytes[i] === b)
 

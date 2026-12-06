@@ -9,19 +9,19 @@ napi-zig-image giải mã, biến đổi và mã hoá ảnh. API của nó chín
 ::: code-group
 
 ```sh [npm]
-npm i napi-zig-image
+npm i @hunghg255/napi-zig-image
 ```
 
 ```sh [pnpm]
-pnpm add napi-zig-image
+pnpm add @hunghg255/napi-zig-image
 ```
 
 ```sh [yarn]
-yarn add napi-zig-image
+yarn add @hunghg255/napi-zig-image
 ```
 
 ```sh [bun]
-bun add napi-zig-image
+bun add @hunghg255/napi-zig-image
 ```
 
 :::
@@ -29,14 +29,14 @@ bun add napi-zig-image
 Package cài một binary dựng sẵn cho nền tảng của bạn dưới dạng optional
 dependency: Linux x64 và arm64 (glibc và musl), macOS x64 và arm64, Windows
 x64 và arm64. Nếu không có binary nào phù hợp, nó tải bản WebAssembly,
-`napi-zig-image-wasm32-wasi-threads` (trên nền tảng đó hãy cài package này
+`@hunghg255/napi-zig-image-wasm32-wasi-threads` (trên nền tảng đó hãy cài package này
 một cách tường minh). Cần Node.js 22 trở lên.
 
 ## Node.js
 
 ```js
 import { readFile, writeFile } from 'node:fs/promises'
-import { Transformer, ResizeFilterType } from 'napi-zig-image'
+import { Transformer, ResizeFilterType } from '@hunghg255/napi-zig-image'
 
 const input = await readFile('photo.jpg')
 
@@ -51,7 +51,7 @@ await writeFile('photo.webp', webp)
 CommonJS cũng vậy:
 
 ```js
-const { Transformer } = require('napi-zig-image')
+const { Transformer } = require('@hunghg255/napi-zig-image')
 ```
 
 ### Transformer hoạt động thế nào
@@ -91,7 +91,7 @@ const fromCanvas = Transformer.fromRgbaPixels(imageData.data, imageData.width, i
 Các hàm tối ưu là hàm thường, nhận file đã mã hoá:
 
 ```js
-import { losslessCompressPng, pngQuantize, compressJpeg } from 'napi-zig-image'
+import { losslessCompressPng, pngQuantize, compressJpeg } from '@hunghg255/napi-zig-image'
 
 const smallerPng = await losslessCompressPng(png)             // oxipng, lossless
 const palettePng = await pngQuantize(png, { maxQuality: 80 }) // tối đa 256 màu
@@ -106,7 +106,7 @@ Xem [tham khảo Transformer](../reference/transformer) và
 Bun tải được addon Node-API, nên code giữ nguyên:
 
 ```sh
-bun add napi-zig-image
+bun add @hunghg255/napi-zig-image
 bun run resize.ts
 ```
 
@@ -116,7 +116,7 @@ Import qua specifier `npm:`. Tải addon native cần quyền FFI (smoke test
 trong CI chạy với `-A`):
 
 ```ts
-import { Transformer } from 'npm:napi-zig-image'
+import { Transformer } from 'npm:@hunghg255/napi-zig-image'
 
 const input = await Deno.readFile('photo.jpg')
 const avif = await new Transformer(input).resize(800).avif({ quality: 60 })
@@ -129,7 +129,7 @@ deno run --allow-read --allow-write --allow-ffi --allow-env main.ts
 
 ## Trình duyệt
 
-Trong trình duyệt, `import 'napi-zig-image'` trỏ đến bản WebAssembly (điều
+Trong trình duyệt, `import '@hunghg255/napi-zig-image'` trỏ đến bản WebAssembly (điều
 kiện export `"browser"`). Nó cần trang được cross-origin isolated và nên
 dùng trong Web Worker; [hướng dẫn WebAssembly](./webassembly) có chi tiết,
 và [demo trực tiếp](../demo) chạy nó ngay trên site này.
@@ -140,7 +140,7 @@ và [demo trực tiếp](../demo) chạy nó ngay trên site này.
 `'wasm32-wasi'` cho bản WebAssembly đa luồng (tên upstream đặt cho nó).
 
 ```js
-import { __napiBindingTarget } from 'napi-zig-image'
+import { __napiBindingTarget } from '@hunghg255/napi-zig-image'
 console.log(__napiBindingTarget) // 'native'
 ```
 

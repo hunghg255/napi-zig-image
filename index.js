@@ -8,7 +8,7 @@ const { existsSync } = require('node:fs')
 const { join } = require('node:path')
 
 const ADDON = 'napi-zig-image'
-const PACKAGE = 'napi-zig-image'
+const PACKAGE = '@hunghg255/napi-zig-image'
 
 // Threaded first: it can do everything the single-threaded build can.
 const WASM_IDS = ['wasm32-wasi-threads', 'wasm32-wasi']
